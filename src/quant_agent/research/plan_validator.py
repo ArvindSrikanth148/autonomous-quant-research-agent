@@ -78,6 +78,27 @@ def _validate_reference_contracts(plan: ExperimentPlan, registry: OperationRegis
                             f"Step {step.step_id!r} input {input_name!r} contains bare output "
                             f"reference {candidate!r}; use {{'$ref': {candidate!r}}}"
                         )
+            is_typed_literal = (
+                expected_type == "dataframe" and isinstance(value, pd.DataFrame)
+            ) or (expected_type == "series" and isinstance(value, pd.Series))
+            if (
+                expected_type in {"dataframe", "series"}
+                and _direct_ref(value) is None
+                and not is_typed_literal
+            ):
+                raise PlanValidationError(
+                    f"Step {step.step_id!r} input {input_name!r} expects a {expected_type} "
+                    "value or a declared step-output $ref; literal IDs and names are not data"
+                )
+            if (
+                expected_type == "mapping"
+                and _direct_ref(value) is None
+                and not isinstance(value, dict)
+            ):
+                raise PlanValidationError(
+                    f"Step {step.step_id!r} input {input_name!r} expects a mapping or a "
+                    "declared step-output $ref"
+                )
             for _, ref in _iter_refs(value, input_name):
                 producer_id, dot, output_key = ref.partition(".")
                 producer_step = steps[producer_id]

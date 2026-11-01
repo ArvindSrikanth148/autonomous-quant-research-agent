@@ -320,6 +320,67 @@ def test_accepts_valid_plan(dataset):
     validate_plan(_plan(), _registry(), dataset=dataset, feature_columns=["feature_a"])
 
 
+def test_structured_dataframe_inputs_require_a_typed_step_output_reference(dataset):
+    registry = OperationRegistry()
+    registry.register(OperationDefinition(
+        name="test.make_frame",
+        handler=lambda _context, _inputs: {"frame": dataset},
+        output_keys=frozenset({"frame"}),
+        output_types={"frame": "dataframe"},
+    ))
+    registry.register(OperationDefinition(
+        name="test.consume_frame",
+        handler=_handler,
+        required_inputs=frozenset({"panel"}),
+        input_types={"panel": "dataframe"},
+        output_keys=frozenset({"result"}),
+    ))
+
+    def plan(panel_input):
+        return ExperimentPlan(
+            name="Typed data reference",
+            research_question="Does a typed frame reference pass static plan validation?",
+            dataset_id="test-dataset",
+            steps=[
+                {"step_id": "source", "operation": "test.make_frame", "inputs": {}},
+                {"step_id": "consumer", "operation": "test.consume_frame",
+                 "inputs": {"panel": panel_input}, "depends_on": ["source"]},
+            ],
+            output_steps=["consumer"],
+        )
+
+    valid = plan({"$ref": "source.frame"})
+    validate_plan(valid, registry, dataset=dataset, feature_columns=["feature_a"])
+
+    for literal in ("test-dataset", "panel"):
+        with pytest.raises(PlanValidationError, match="expects a dataframe"):
+            validate_plan(
+                plan(literal), registry, dataset=dataset, feature_columns=["feature_a"]
+            )
+
+
+def test_mapping_typed_inputs_reject_string_values(dataset):
+    registry = OperationRegistry()
+    registry.register(OperationDefinition(
+        name="test.mapping_input",
+        handler=_handler,
+        required_inputs=frozenset({"expression"}),
+        input_types={"expression": "mapping"},
+        output_keys=frozenset({"result"}),
+    ))
+    plan = ExperimentPlan(
+        name="Mapping contract",
+        research_question="Does a structured expression pass contract validation?",
+        dataset_id="test-dataset",
+        steps=[{"step_id": "step", "operation": "test.mapping_input",
+                "inputs": {"expression": "momentum_5d"}}],
+        output_steps=["step"],
+    )
+
+    with pytest.raises(PlanValidationError, match="expects a mapping"):
+        validate_plan(plan, registry, dataset=dataset, feature_columns=["feature_a"])
+
+
 def test_rejects_operation_with_no_declared_output_keys(dataset):
     with pytest.raises(PlanValidationError, match="declares no output contract"):
         validate_plan(

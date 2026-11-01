@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 
 from quant_agent.research.dynamic_plan_composer import (
     DynamicPlanComposer,
     PlanRepairExhaustedError,
     ToolInteractionError,
+    _repair_reason,
 )
 from quant_agent.research.operation_registry import OperationDefinition, OperationRegistry
 from quant_agent.research.plan_generator import PlanOutputError, PlanProviderError
@@ -19,6 +18,15 @@ from quant_agent.research.plan_validator import PlanValidationError
 from quant_agent.schemas.execution import ExperimentPlan
 
 DATASET_ID = "synthetic-composer-test"
+
+
+def test_repair_reason_preserves_diagnostic_tail_when_bounded() -> None:
+    error = ValueError("generated output " + "x" * 1500 + " invalid dependency must be step_1")
+
+    reason = _repair_reason(error)
+
+    assert len(reason) == 1200
+    assert reason.endswith("invalid dependency must be step_1")
 
 
 def _must_not_execute(_context: Any, _inputs: Any) -> Any:
@@ -79,40 +87,10 @@ def _plan_payload(
     }
 
 
-def _discovery_call(
-    *, name: str = "discover_research_capabilities", args: Any = None, call_id: Any = "call-1"
-) -> AIMessage:
-    return AIMessage(
-        content="",
-        tool_calls=[{"name": name, "args": {} if args is None else args, "id": call_id}],
-    )
-
-
-class _BoundModel:
-    def __init__(self, response: Any, owner: _FakeModel, tool_choice: Any) -> None:
-        self.response = response
-        self.owner = owner
-        self.tool_choice = tool_choice
-
-    def invoke(self, messages: Sequence[Any]) -> Any:
-        self.owner.invocations.append((self.tool_choice, list(messages)))
-        if isinstance(self.response, BaseException):
-            raise self.response
-        return self.response
-
-
 class _FakeModel:
-    def __init__(self, tool_responses: list[Any], plan_results: list[Any]) -> None:
-        self.tool_responses = list(tool_responses)
+    def __init__(self, plan_results: list[Any]) -> None:
         self.plan_results = list(plan_results)
-        self.bindings: list[tuple[list[Any], Any]] = []
-        self.invocations: list[tuple[Any, list[Any]]] = []
         self.plan_prompts: list[Any] = []
-
-    def bind_tools(self, tools: list[Any], *, tool_choice: Any = None) -> _BoundModel:
-        self.bindings.append((tools, tool_choice))
-        response = self.tool_responses.pop(0)
-        return _BoundModel(response, self, tool_choice)
 
     def with_structured_output(self, schema: type, **kwargs: Any) -> Any:
         assert schema is ExperimentPlan
@@ -132,18 +110,11 @@ def _composer(
     plan_results: list[Any],
     *,
     registry: OperationRegistry | None = None,
-    tool_responses: list[Any] | None = None,
     max_tool_calls: int = 3,
     max_repair_attempts: int = 2,
 ) -> tuple[DynamicPlanComposer, _FakeModel, OperationRegistry]:
     selected_registry = registry or _registry()
-    model = _FakeModel(
-        tool_responses=tool_responses or [
-            _discovery_call(),
-            AIMessage(content="Discovered the registered synthetic signal operations."),
-        ],
-        plan_results=plan_results,
-    )
+    model = _FakeModel(plan_results)
     return (
         DynamicPlanComposer(
             model,
@@ -192,6 +163,8 @@ def test_composes_novel_multi_operation_plan_from_live_registry() -> None:
     prompt_messages = model.plan_prompts[0].to_messages()
     assert "synthetic.make_signal" in prompt_messages[1].content
     assert "synthetic.measure_signal" in prompt_messages[1].content
+    assert "trusted_execution_dataset_schema_json" in prompt_messages[1].content
+    assert '"declared_feature_columns": ["feature"]' in prompt_messages[1].content
     assert '"completed": true' in prompt_messages[1].content
     assert (
         '"discovered_operation_names": '
@@ -199,28 +172,20 @@ def test_composes_novel_multi_operation_plan_from_live_registry() -> None:
         in prompt_messages[1].content
     )
     assert "Compose the requested workflow dynamically" in prompt_messages[0].content
+    assert "column name or dataset identifier" in prompt_messages[0].content
 
 
-def test_discovery_uses_supplied_live_registry_and_passes_tool_message_back() -> None:
+def test_local_discovery_uses_supplied_live_registry_before_plan_generation() -> None:
     registry = _registry()
     composer, model, _ = _composer([_plan_payload()], registry=registry)
 
     plan = _compose(composer)
 
     assert plan.dataset_id == DATASET_ID
-    assert [bound_tool.name for bound_tool in model.bindings[0][0]] == [
-        "discover_research_capabilities"
-    ]
-    assert model.bindings[0][1] == "discover_research_capabilities"
-    assert model.bindings[1][1] == "auto"
-    assert isinstance(model.invocations[0][1][0], SystemMessage)
-    assert isinstance(model.invocations[0][1][1], HumanMessage)
-    continuation_messages = model.invocations[1][1]
-    assert isinstance(continuation_messages[-2], AIMessage)
-    tool_message = continuation_messages[-1]
-    assert isinstance(tool_message, ToolMessage)
-    assert tool_message.tool_call_id == "call-1"
-    assert "synthetic.make_signal" in tool_message.content
+    planning_messages = model.plan_prompts[0].to_messages()
+    assert '"available_operation_count": 2' in planning_messages[1].content
+    assert "synthetic.make_signal" in planning_messages[1].content
+    assert "synthetic.measure_signal" in planning_messages[1].content
 
 
 def test_registry_update_after_composer_construction_is_discovered() -> None:
@@ -228,96 +193,44 @@ def test_registry_update_after_composer_construction_is_discovered() -> None:
     composer, model, _ = _composer([_plan_payload()], registry=registry)
     registry.register(
         OperationDefinition(
-            name="custom.added_after_construction",
+            name="custom.synthetic_signal_measure",
             handler=_must_not_execute,
-            description="Newly registered custom capability.",
+            description="Newly registered synthetic signal measurement capability.",
             output_keys=frozenset({"result"}),
         )
     )
 
     _compose(composer)
 
-    tool_message = model.invocations[1][1][-1]
-    assert "custom.added_after_construction" in tool_message.content
+    planning_context = model.plan_prompts[0].to_messages()[1].content
+    assert "custom.synthetic_signal_measure" in planning_context
 
 
-@pytest.mark.parametrize(
-    ("responses", "message"),
-    [
-        ([AIMessage(content="no discovery call")], "initial forced-discovery response"),
-        ([_discovery_call(name="synthetic.make_signal")], "unexpected tool call name"),
-        ([_discovery_call(args={"surprise": True})], "arguments must be an empty dictionary"),
-        ([_discovery_call(call_id=None)], "non-empty id"),
-        (
-            [
-                AIMessage.model_construct(
-                    content="",
-                    tool_calls=[
-                        {"name": "discover_research_capabilities", "id": "missing-args"}
-                    ],
-                    invalid_tool_calls=[],
-                )
-            ],
-            "arguments must be an empty dictionary",
-        ),
-        (
-            [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"name": "discover_research_capabilities", "args": {}, "id": "one"},
-                        {"name": "discover_research_capabilities", "args": {}, "id": "two"},
-                    ],
-                )
-            ],
-            "exceeded max_tool_calls",
-        ),
-    ],
-)
-def test_malformed_or_over_limit_tool_calls_fail_safely(
-    responses: list[Any], message: str
-) -> None:
-    composer, model, _ = _composer(
-        [_plan_payload()], tool_responses=responses, max_tool_calls=1
-    )
+def test_composer_does_not_require_model_tool_calling_for_capability_search() -> None:
+    registry = _registry()
+    model = _FakeModel([_plan_payload()])
 
-    with pytest.raises(ToolInteractionError, match=message):
-        _compose(composer)
+    class StructuredOutputOnly:
+        def with_structured_output(self, schema: type, **kwargs: Any) -> Any:
+            return model.with_structured_output(schema, **kwargs)
+
+    composer = DynamicPlanComposer(StructuredOutputOnly(), registry)
+    plan = _compose(composer)
+
+    assert plan.dataset_id == DATASET_ID
+
+
+def test_no_matching_capabilities_fails_before_plan_generation() -> None:
+    composer, model, _ = _composer([_plan_payload()])
+    with pytest.raises(ToolInteractionError, match="no trusted operations match"):
+        composer.compose(
+            objective="QZXVQ",
+            context="QZXVQ",
+            dataset=pd.DataFrame({"feature": [1.0], "target": [1.0]}),
+            feature_columns=["feature"],
+            dataset_id=DATASET_ID,
+        )
     assert model.plan_prompts == []
-
-
-def test_tool_calls_over_limit_on_followup_turn_are_not_invoked() -> None:
-    responses = [
-        _discovery_call(),
-        _discovery_call(call_id="call-2"),
-    ]
-    composer, model, _ = _composer(
-        [_plan_payload()], tool_responses=responses, max_tool_calls=1
-    )
-
-    with pytest.raises(ToolInteractionError, match="exceeded max_tool_calls=1"):
-        _compose(composer)
-
-    assert len(model.invocations) == 2
-    assert model.plan_prompts == []
-
-
-def test_invalid_tool_call_payload_is_rejected() -> None:
-    invalid = AIMessage(
-        content="",
-        invalid_tool_calls=[
-            {
-                "name": "discover_research_capabilities",
-                "args": "{bad",
-                "id": "x",
-                "error": "parse",
-            }
-        ],
-    )
-    composer, _model, _ = _composer([_plan_payload()], tool_responses=[invalid])
-
-    with pytest.raises(ToolInteractionError, match="malformed tool calls"):
-        _compose(composer)
 
 
 @pytest.mark.parametrize(
@@ -490,7 +403,7 @@ def test_plan_output_error_can_be_repaired_but_provider_error_is_not_retried() -
 
 def test_constructor_rejects_invalid_bounds_and_types() -> None:
     registry = _registry()
-    model = _FakeModel([_discovery_call(), AIMessage(content="done")], [_plan_payload()])
+    model = _FakeModel([_plan_payload()])
     for value in (0, -1, True, 1.5):
         with pytest.raises(ValueError, match="max_tool_calls"):
             DynamicPlanComposer(model, registry, max_tool_calls=value)

@@ -78,6 +78,18 @@ def test_contract_optional_parameters_remain_available_when_target_accepts_kwarg
     )
 
 
+def test_registry_exposes_dataframe_input_and_output_contracts_for_panel_operations():
+    registry = build_composable_registry()
+    feature_returns = registry.get("p1.features.returns")
+
+    assert feature_returns.input_types["panel"] == "dataframe"
+    assert feature_returns.output_types["data"] == "dataframe"
+    assert registry.get("p1.alpha.cross_sectional_ic").input_types["panel"] == "dataframe"
+    assert registry.get("p1.validation.oos_split").output_types == {
+        "result_1": "dataframe", "result_2": "dataframe"
+    }
+
+
 def test_all_operations_are_registered_with_namespaced_unique_names():
     registry = build_composable_registry()
     names = registry.names()

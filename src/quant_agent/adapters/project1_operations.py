@@ -678,6 +678,28 @@ def register_project1_operations(registry: Any, *, verify_signatures: bool = Tru
         optional -= required
         # Inputs not represented by the signature are rejected by handler too.
         output_keys = _contract_output_keys(contract)
+        declared_inputs = required | optional
+        dataframe_inputs = {
+            "panel", "weights", "ic_df", "date_state_ic", "state_summary",
+            "development_df", "oos_df", "nse_panel", "prices", "canonical_panel",
+            "daily_results", "daily_state_ic",
+        }
+        series_inputs = {
+            "ic_series", "daily_ic", "ic_a", "turnover", "gross_returns", "returns",
+            "benchmark_returns", "factor_returns",
+        }
+        input_types = {
+            name: ("dataframe" if name in dataframe_inputs else "series")
+            for name in declared_inputs
+            if name in dataframe_inputs or name in series_inputs
+        }
+        output_types: dict[str, str] = {}
+        if contract.output_kind == "dataframe" and "data" in output_keys:
+            output_types["data"] = "dataframe"
+        if contract.name == "p1.validation.oos_split":
+            output_types.update(result_1="dataframe", result_2="dataframe")
+        if contract.name == "p1.portfolio.returns":
+            output_types["portfolio_returns"] = "series"
         registry.register(OperationDefinition(
             name=contract.name,
             handler=make_handler(contract),
@@ -685,17 +707,8 @@ def register_project1_operations(registry: Any, *, verify_signatures: bool = Tru
             optional_inputs=frozenset(optional),
             description=contract.description,
             output_keys=frozenset(output_keys),
-            input_types=(
-                {"panel": "dataframe"}
-                if contract.name == "p1.validation.oos_split"
-                else ({"development_df": "dataframe", "oos_df": "dataframe"}
-                      if contract.name == "p1.validation.oos_evaluation" else {})
-            ),
-            output_types=(
-                {"result_1": "dataframe", "result_2": "dataframe"}
-                if contract.name == "p1.validation.oos_split"
-                else {}
-            ),
+            input_types=input_types,
+            output_types=output_types,
             allow_dynamic_output_keys=(
                 contract.output_kind == "dataframe"
                 or contract.name == "p1.portfolio.build_equal_weight_long_short"

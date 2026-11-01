@@ -142,7 +142,7 @@ class _PlannerModel:
                 tool_calls=[
                     {
                         "name": "discover_research_capabilities",
-                        "args": {},
+                        "args": {"query": "signal evaluation and target relationship"},
                         "id": f"discovery-{len(self.tool_messages) + 1}",
                     }
                 ],
@@ -310,10 +310,17 @@ def _seed_threshold_experiment(
     )
 
 
-def _request(session_id: str, *, max_iterations: int = 2) -> dict[str, Any]:
+def _request(
+    session_id: str,
+    *,
+    max_iterations: int = 2,
+    objective: str = (
+        "Run test.echo as the synthetic operation for the feature and target research request."
+    ),
+) -> dict[str, Any]:
     return {
         "session_id": session_id,
-        "objective": "Investigate a synthetic feature and its target association.",
+        "objective": objective,
         "context": "Use only synthetic rows, never real financial decisions.",
         "hypothesis_ids": [HYPOTHESIS_ID],
         "assumptions": [],
@@ -427,7 +434,9 @@ def test_second_plan_uses_persisted_result_and_revised_question(tmp_path: Any) -
         [
             _decision(
                 "revise",
-                question="Does an alternate registered operation produce a consistent result?",
+                question=(
+                    "Does test.second, an alternate registered operation, produce a consistent result?"
+                ),
                 next_context=(
                     "The first persisted run succeeded, but its evidence is explicitly "
                     "inconclusive."
@@ -440,8 +449,12 @@ def test_second_plan_uses_persisted_result_and_revised_question(tmp_path: Any) -
         ResearchRequestService(lifecycle, planner), interpreter, checkpointer=InMemorySaver()
     )
 
-    result = _run(graph, _request(session_id), _execution_context(), "graph-adaptive")
-
+    result = _run(
+        graph,
+        _request(session_id, objective="Run test.first on a synthetic feature and target."),
+        _execution_context(),
+        "graph-adaptive",
+    )
     assert result["iteration"] == 2
     assert [record.plan.steps[0].operation for record in lifecycle.get(session_id).experiments] == [
         "test.first",
@@ -481,7 +494,10 @@ def test_contradictory_persisted_evidence_forces_revised_research_direction(
     planner = _PlannerModel([_plan("test.first"), _plan("test.revised")])
     interpreter = _InterpreterModel(
         [
-            _decision("continue"),
+            _decision(
+                "continue",
+                question="Use test.revised to reassess the contradictory evidence.",
+            ),
             _decision("stop"),
         ]
     )
@@ -493,7 +509,11 @@ def test_contradictory_persisted_evidence_forces_revised_research_direction(
 
     result = _run(
         graph,
-        _request(session_id, max_iterations=2),
+        _request(
+            session_id,
+            max_iterations=2,
+            objective="Run test.first on a synthetic feature and target.",
+        ),
         _execution_context(),
         "graph-contradiction",
     )
@@ -520,13 +540,22 @@ def test_continue_route_runs_followup_and_iteration_limit_stops_loop(tmp_path: A
             lifecycle,
             _PlannerModel([_plan("test.first"), _plan("test.second")]),
         ),
-        _InterpreterModel([_decision("continue"), _decision("continue")]),
+        _InterpreterModel(
+            [
+                _decision("continue", question="Run test.second as the follow-up."),
+                _decision("continue"),
+            ]
+        ),
         checkpointer=InMemorySaver(),
     )
 
     result = _run(
         graph,
-        _request(session_id, max_iterations=2),
+        _request(
+            session_id,
+            max_iterations=2,
+            objective="Run test.first on a synthetic feature and target.",
+        ),
         _execution_context(),
         "graph-bound",
     )
@@ -550,7 +579,12 @@ def test_interpreter_stop_persists_session_stop_and_skips_another_plan(tmp_path:
         checkpointer=InMemorySaver(),
     )
 
-    result = _run(graph, _request(session_id), _execution_context(), "graph-stop")
+    result = _run(
+        graph,
+        _request(session_id, objective="Run test.first as the synthetic follow-up operation."),
+        _execution_context(),
+        "graph-stop",
+    )
 
     assert result["status"] == "stopped"
     assert len(planner.prompts) == 1
@@ -572,7 +606,12 @@ def test_lifecycle_budget_exhaustion_stops_after_inconclusive_execution(tmp_path
         checkpointer=InMemorySaver(),
     )
 
-    result = _run(graph, _request(session_id), _execution_context(), "graph-budget")
+    result = _run(
+        graph,
+        _request(session_id, objective="Run test.first as the synthetic follow-up operation."),
+        _execution_context(),
+        "graph-budget",
+    )
 
     assert result["status"] == "stopped"
     assert result["iteration"] == 1
@@ -595,7 +634,12 @@ def test_lifecycle_max_experiments_rule_prevents_next_plan(tmp_path: Any) -> Non
         checkpointer=InMemorySaver(),
     )
 
-    result = _run(graph, _request(session_id), _execution_context(), "graph-max-experiments")
+    result = _run(
+        graph,
+        _request(session_id, objective="Run test.first as the synthetic follow-up operation."),
+        _execution_context(),
+        "graph-max-experiments",
+    )
 
     assert result["status"] == "stopped"
     assert result["iteration"] == 1
@@ -652,7 +696,7 @@ def test_composition_and_validation_failures_never_reach_execution(tmp_path: Any
     )
     invalid = _run(invalid_graph, _request(session_id), _execution_context(), "graph-invalid")
     assert invalid["status"] == "failed"
-    assert "PlanRepairExhaustedError" in invalid["error"]
+    assert "ToolInteractionError" in invalid["error"]
     assert lifecycle.get(session_id).experiments == []
     assert lifecycle.get(session_id).remaining_execution_budget == 4
     assert calls == []
@@ -671,7 +715,7 @@ def test_composition_and_validation_failures_never_reach_execution(tmp_path: Any
     )
     rejected = _run(
         validation_graph,
-        _request(session_id),
+        _request(session_id, objective="Use signal.evaluate for the synthetic feature."),
         _execution_context(),
         "graph-validator-rejected",
     )
@@ -786,7 +830,12 @@ def test_failed_execution_reloads_persisted_failure_and_evidence(tmp_path: Any) 
         checkpointer=InMemorySaver(),
     )
 
-    result = _run(graph, _request(session_id), _execution_context(), "graph-failure")
+    result = _run(
+        graph,
+        _request(session_id, objective="Run test.fail as the deterministic failing operation."),
+        _execution_context(),
+        "graph-failure",
+    )
     persisted = lifecycle.get(session_id)
 
     assert result["last_execution_status"] == "failed"

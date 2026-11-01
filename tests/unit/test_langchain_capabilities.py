@@ -14,13 +14,14 @@ class _FakeStructuredTool:
         self.func = func
         self.name = name
         self.description = description
+        self.args = {}
 
     @classmethod
     def from_function(cls, *, func: Any, name: str, description: str) -> _FakeStructuredTool:
         return cls(func=func, name=name, description=description)
 
     def invoke(self, _input: dict[str, Any] | None = None) -> Any:
-        return self.func()
+        return self.func(**(_input or {}))
 
 
 @pytest.fixture
@@ -86,7 +87,7 @@ def test_discovery_projects_registry_contracts_and_never_calls_handlers(
     )
 
     tool = capabilities_module.create_research_capability_tool(registry)
-    discovered = tool.invoke({})
+    discovered = tool.invoke({"query": "*"})
 
     assert tool.name == "discover_research_capabilities"
     assert "only describes capabilities" in tool.description
@@ -124,9 +125,9 @@ def test_discovery_reads_registry_updates_on_each_invocation(
     registry.register(_definition("stats.first"))
     tool = capabilities_module.create_research_capability_tool(registry)
 
-    assert [item["name"] for item in tool.invoke({})] == ["stats.first"]
+    assert [item["name"] for item in tool.invoke({"query": "*"})] == ["stats.first"]
     registry.register(_definition("stats.added_later", description="Added after construction."))
-    assert [item["name"] for item in tool.invoke({})] == [
+    assert [item["name"] for item in tool.invoke({"query": "*"})] == [
         "stats.added_later",
         "stats.first",
     ]
@@ -146,7 +147,7 @@ def test_discovery_preserves_empty_and_partial_contract_metadata(
     )
     tool = capabilities_module.create_research_capability_tool(registry)
 
-    assert tool.invoke({}) == [
+    assert tool.invoke({"query": "*"}) == [
         {
             "name": "stats.partial",
             "description": "",
@@ -167,10 +168,116 @@ def test_discovery_only_exposes_members_of_the_injected_registry(
     registry.register(_definition("stats.allowed"))
     tool = capabilities_module.create_research_capability_tool(registry)
 
-    names = {item["name"] for item in tool.invoke({})}
+    names = {item["name"] for item in tool.invoke({"query": "*"})}
     assert names == {"stats.allowed"}
     with pytest.raises(ValueError, match="not allowlisted"):
         registry.get("stats.not_registered")
+
+
+def test_query_ranks_relevant_capabilities_and_full_registry_remains_searchable(
+    fake_structured_tool: type[_FakeStructuredTool],
+) -> None:
+    registry = OperationRegistry()
+    registry.register(_definition(
+        "stats.cross_sectional_ic",
+        description="Measure cross-sectional information coefficients for a signal and forward returns.",
+        required=frozenset({"signal"}),
+        output_keys=frozenset({"mean_ic", "daily_metrics"}),
+    ))
+    registry.register(_definition(
+        "p1.risk.max_drawdown",
+        description="Calculate maximum drawdown of portfolio returns.",
+        required=frozenset({"returns"}),
+        output_keys=frozenset({"max_drawdown"}),
+    ))
+    registry.register(_definition(
+        "signal.evaluate",
+        description="Evaluate a validated signal expression against panel features.",
+        required=frozenset({"expression"}),
+        output_keys=frozenset({"signal"}),
+    ))
+    relevant = capabilities_module.create_research_capability_tool(
+        registry, query="cross-sectional information coefficient signal"
+    ).invoke({"query": "cross-sectional information coefficient signal"})
+    assert [item["name"] for item in relevant][0] == "stats.cross_sectional_ic"
+    assert "signal.evaluate" in {item["name"] for item in relevant}
+    assert "p1.risk.max_drawdown" not in {item["name"] for item in relevant}
+
+    all_capabilities = capabilities_module.create_research_capability_tool(
+        registry, query="*"
+    ).invoke({"query": "*"})
+    assert {item["name"] for item in all_capabilities} == set(registry.names())
+
+
+def test_search_adds_a_typed_producer_when_a_relevant_capability_needs_one(
+    fake_structured_tool: type[_FakeStructuredTool],
+) -> None:
+    registry = OperationRegistry()
+    registry.register(_definition(
+        "stats.cross_sectional_ic",
+        description="Daily cross-sectional Pearson information coefficient.",
+        required=frozenset({"signal"}),
+        input_types={"signal": "series"},
+        output_keys=frozenset({"mean_ic"}),
+    ))
+    registry.register(_definition(
+        "signal.evaluate",
+        description="Evaluate a validated signal expression.",
+        required=frozenset({"expression"}),
+        input_types={"expression": "mapping"},
+        output_keys=frozenset({"signal"}),
+        output_types={"signal": "series"},
+    ))
+    for name in (
+        "p1.alpha.cross_sectional_ic", "p1.decay.forward_returns",
+        "p1.decay.ic_observations", "p1.signals.reversal", "p1.features.returns",
+    ):
+        registry.register(_definition(
+            name,
+            description="Cross-sectional signal return operation for panel observations.",
+            required=frozenset({"panel"}),
+            input_types={"panel": "dataframe"},
+            output_keys=frozenset({"data"}),
+            output_types={"data": "dataframe"},
+        ))
+
+    results = capabilities_module.create_research_capability_tool(
+        registry, query="cross-sectional signal information coefficient"
+    ).invoke({"query": "relevant operations"})
+    names = [item["name"] for item in results]
+
+    assert "stats.cross_sectional_ic" in names[:4]
+    assert "signal.evaluate" in names
+    assert len(names) <= 5
+
+
+def test_builtin_series_consumers_discover_a_composable_signal_producer(
+    fake_structured_tool: type[_FakeStructuredTool],
+) -> None:
+    from quant_agent.research.operation_registry import build_builtin_registry
+
+    builtin_registry = build_builtin_registry()
+    for operation, query in (
+        ("stats.permutation_test", "Test momentum and forward return using a permutation test."),
+        ("stats.subgroup_ic", "Compare momentum and forward return with subgroup IC by entity."),
+    ):
+        results = capabilities_module.create_research_capability_tool(
+            builtin_registry, query=query
+        ).invoke({"query": query})
+        by_name = {item["name"]: item for item in results}
+        assert operation in by_name
+        assert by_name[operation]["input_types"]["signal"] == "series"
+        assert "signal.evaluate" in by_name
+        assert by_name["signal.evaluate"]["output_types"]["signal"] == "series"
+
+
+@pytest.mark.parametrize("query", [4, None])
+def test_discovery_query_arguments_are_bounded(
+    fake_structured_tool: type[_FakeStructuredTool],
+    query: Any,
+) -> None:
+    with pytest.raises(TypeError, match="query must be a string"):
+        capabilities_module.create_research_capability_tool(OperationRegistry(), query=query)
 
 
 @pytest.mark.parametrize(
@@ -238,8 +345,8 @@ def test_real_structured_tool_constructs_invokes_and_reads_live_registry() -> No
     assert isinstance(tool, StructuredTool)
     assert tool.name == "discover_research_capabilities"
     assert "only describes capabilities" in tool.description
-    assert tool.args == {}
-    assert tool.invoke({}) == [
+    assert set(tool.args) == {"query"}
+    assert tool.invoke({"query": "*"}) == [
         {
             "name": "stats.first",
             "description": "First discovery-only capability.",
@@ -253,4 +360,7 @@ def test_real_structured_tool_constructs_invokes_and_reads_live_registry() -> No
     ]
 
     registry.register(_definition("stats.second", description="Added later."))
-    assert [entry["name"] for entry in tool.invoke({})] == ["stats.first", "stats.second"]
+    assert [entry["name"] for entry in tool.invoke({"query": "*"})] == ["stats.first", "stats.second"]
+    assert [entry["name"] for entry in capabilities_module.create_research_capability_tool(
+        registry, query="stats.second"
+    ).invoke({"query": "stats.second"})] == ["stats.second"]

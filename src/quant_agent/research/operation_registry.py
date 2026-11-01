@@ -93,12 +93,17 @@ def build_builtin_registry() -> OperationRegistry:
     definitions = [
         OperationDefinition("signal.evaluate", signal_evaluate, frozenset({"expression"}),
                             frozenset({"dataset", "feature_columns", "timestamp_column", "entity_column"}),
-                            "Evaluate a validated signal expression.", frozenset({"signal", "expression"}),
+                            (
+                                'Evaluate a validated signal expression against the execution-context '
+                                'dataset; feature form is {"kind":"feature","feature":"column"}. '
+                                "Omit dataset to use the supplied dataset."
+                            ),
+                            frozenset({"signal", "expression"}),
                             input_types={"dataset": "dataframe"},
                             output_types={"signal": "series", "expression": "mapping"}),
         OperationDefinition("stats.cross_sectional_ic", cross_sectional_ic, frozenset({"signal"}),
                             frozenset({"target_column", "timestamp_column", "min_observations"}),
-                            "Daily Pearson IC and Spearman Rank IC.",
+                            "Daily Pearson IC and Spearman Rank IC; target_column defaults to the execution-context target.",
                             frozenset({"daily_metrics", "mean_ic", "mean_rank_ic"}),
                             input_types={"signal": "series"}),
         OperationDefinition("stats.correlation", correlation, frozenset({"left", "right"}),
@@ -108,7 +113,8 @@ def build_builtin_registry() -> OperationRegistry:
                             output_types={"correlation": "scalar", "method": "scalar", "observations": "scalar"}),
         OperationDefinition("stats.subgroup_ic", subgroup_ic, frozenset({"signal", "group_column"}),
                             frozenset({"target_column", "timestamp_column", "min_observations"}),
-                            "Compare signal IC across groups.", frozenset({"daily_metrics", "summary"})),
+                            "Compare signal IC across groups.", frozenset({"daily_metrics", "summary"}),
+                            input_types={"signal": "series"}),
         OperationDefinition("validation.temporal_split", temporal_split, frozenset({"split_date"}),
                             frozenset({"timestamp_column"}), "Chronological discovery/validation split.",
                             frozenset({"discovery", "validation", "split_date"}),
@@ -116,7 +122,8 @@ def build_builtin_registry() -> OperationRegistry:
         OperationDefinition("stats.permutation_test", permutation_test, frozenset({"signal"}),
                             frozenset({"target_column", "timestamp_column", "min_observations", "n_permutations", "random_seed"}),
                             "Within-date permutation test for mean Pearson IC.",
-                            frozenset({"observed_mean_ic", "permutation_p_value", "permutations"})),
+                            frozenset({"observed_mean_ic", "permutation_p_value", "permutations"}),
+                            input_types={"signal": "series"}),
         OperationDefinition(
             "model.fit_ridge", fit_ridge_with_validation,
             frozenset({"train_df", "validation_df", "feature_columns", "target_column"}),
