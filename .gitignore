@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.Python
+build/
+dist/
+site/
+
+# Environments and local configuration
+.venv/
+venv/
+ENV/
+.env
+.env.*
+!.env.example
+!.env.example.*
+!.env.template
+.vscode/
+.idea/
+
+# Test, type-check, and coverage output
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+tests/.pytest-*
+
+# Local databases, artifacts, logs, and generated audit outputs
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+artifacts/
+outputs/
+results/
+checkpoints/
+data/raw/
+data/processed/
+datasets/
+models/
+model_cache/
+.cache/
+.ollama/
+*.gguf
+*.log
+*.tmp
+*.temp
+*.pid
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~

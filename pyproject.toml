@@ -1,0 +1,68 @@
+
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonomous-quant-research-agent"
+version = "0.1.0"
+description = "A stateful AI research system for hypothesis-driven quantitative financial research."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = [
+    "numpy>=1.26,<3.0",
+    "pandas>=2.1,<4.0",
+    "pyarrow>=14.0",
+    "pydantic>=2.7,<3.0",
+    "pydantic-settings>=2.2,<3.0",
+    "PyYAML>=6.0",
+    "langgraph>=0.2,<2.0",
+    "langgraph-checkpoint-sqlite>=3.1,<4.0",
+    "langchain-core>=0.3,<2.0",
+    "langchain-ollama>=1.0,<2.0",
+    "langchain-openai>=0.2,<2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["quant_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"
+markers = [
+    "unit: isolated unit tests",
+    "integration: tests involving multiple components",
+    "workflow: stateful agent workflow tests",
+    "safety: tests for validation and execution controls",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true

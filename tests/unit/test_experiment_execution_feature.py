@@ -1,0 +1,431 @@
+"""End-to-end unit tests for composable experiment-plan execution."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+from quant_agent.research.experiment_executor import (
+    ExecutionContext,
+    ExperimentExecutionError,
+    ExperimentExecutor,
+    build_default_executor,
+)
+from quant_agent.schemas.execution import ExperimentPlan
+
+
+def panel() -> pd.DataFrame:
+    rows = []
+    for date_idx, date in enumerate(pd.date_range("2025-01-01", periods=5, freq="D")):
+        for entity_idx, entity in enumerate(["A", "B", "C", "D"]):
+            x = float(entity_idx + 1 + date_idx * 0.2)
+            rows.append({"timestamp": date, "entity": entity, "x": x,
+                         "y": float((entity_idx + 1) * 0.01 + date_idx * 0.001),
+                         "sector": "large" if entity_idx < 2 else "small"})
+    return pd.DataFrame(rows).sort_values(["entity", "timestamp"]).reset_index(drop=True)
+
+
+def context(df: pd.DataFrame | None = None) -> ExecutionContext:
+    return ExecutionContext(dataset=df if df is not None else panel(), dataset_id="toy_panel",
+                            feature_columns=["x"], target_column="y")
+
+
+def base_plan(steps: list[dict], outputs: list[str] | None = None) -> ExperimentPlan:
+    return ExperimentPlan(name="Composable test plan",
+                          research_question="Does a candidate signal predict next-period returns?",
+                          dataset_id="toy_panel", steps=steps, output_steps=outputs or [])
+
+
+def test_plan_composes_signal_evaluation_and_ic() -> None:
+    executor = build_default_executor()
+    plan = base_plan([
+        {"step_id": "signal", "operation": "signal.evaluate",
+         "inputs": {"expression": {"kind": "feature", "feature": "x"}}},
+        {"step_id": "ic", "operation": "stats.cross_sectional_ic",
+         "depends_on": ["signal"],
+         "inputs": {"signal": {"$ref": "signal.signal"}, "target_column": "y"}},
+    ], ["ic"])
+
+    result = executor.execute_plan(plan, context())
+    assert result.status == "succeeded"
+    assert result.outputs["ic"]["mean_ic"] == pytest.approx(1.0)
+    assert result.outputs["ic"]["mean_rank_ic"] == pytest.approx(1.0)
+    assert result.step_results["signal"]["signal"]["type"] == "Series"
+    assert result.step_results["signal"]["signal"]["rows"] == len(panel())
+
+
+def test_builtin_correlation_matches_independent_pairwise_reference_and_validates_inputs() -> None:
+    from quant_agent.research.operation_registry import build_builtin_registry
+
+    handler = build_builtin_registry().get("stats.correlation").handler
+    left = pd.Series([1.0, 2.0, 4.0, 8.0], index=["a", "b", "c", "d"])
+    right = pd.Series([2.0, 1.0, 4.0, 7.0], index=["a", "b", "c", "d"])
+    # Independent Pearson reference: center both vectors and divide their
+    # dot product by the geometric mean of their centered sums of squares.
+    x = left.to_numpy() - left.mean()
+    y = right.to_numpy() - right.mean()
+    expected = float(np.dot(x, y) / np.sqrt(np.dot(x, x) * np.dot(y, y)))
+
+    result = handler(None, {"left": left, "right": right, "method": "pearson"})
+    assert result == {
+        "correlation": pytest.approx(expected),
+        "method": "pearson",
+        "observations": 4,
+    }
+
+    with pytest.raises(ValueError, match="method must be"):
+        handler(None, {"left": left, "right": right, "method": "kendall"})
+    with pytest.raises(ValueError, match="identical indexes"):
+        handler(None, {"left": left, "right": right.rename(index={"d": "e"})})
+
+
+def test_builtin_subgroup_ic_matches_independent_group_daily_references_and_errors() -> None:
+    from quant_agent.research.operation_registry import build_builtin_registry
+
+    handler = build_builtin_registry().get("stats.subgroup_ic").handler
+    df = pd.DataFrame(
+        {
+            "timestamp": ["2025-01-01"] * 8,
+            "entity": list("ABCDEFGH"),
+            "x": [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0],
+            "y": [1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0],
+            "sector": ["large"] * 4 + ["small"] * 4,
+        }
+    )
+    expected = {"large": 1.0, "small": -1.0}
+    result = handler(
+        context(df),
+        {
+            "signal": pd.Series(df["x"]),
+            "group_column": "sector",
+            "target_column": "y",
+            "timestamp_column": "timestamp",
+        },
+    )
+    actual = result["daily_metrics"].set_index("group")["ic"].to_dict()
+    assert actual == pytest.approx(expected)
+    assert result["summary"].set_index("group")["dates"].to_dict() == {
+        "large": 1,
+        "small": 1,
+    }
+
+    with pytest.raises(ValueError, match="Required subgroup column is missing"):
+        handler(
+            context(df),
+            {"signal": pd.Series(df["x"]), "group_column": "missing"},
+        )
+    with pytest.raises(ValueError, match="No subgroup/date cells"):
+        handler(
+            context(df),
+            {"signal": pd.Series([1.0] * len(df)), "group_column": "sector"},
+        )
+
+
+def test_custom_operation_can_be_registered_without_changing_plan_schema() -> None:
+    executor = build_default_executor()
+    executor.register_operation(
+        "custom.robustness_probe",
+        lambda ctx, inputs: {
+            "rows": len(inputs["dataset"]),
+            "median": float(inputs["dataset"]["x"].median()),
+        },
+        optional_inputs={"dataset"},
+        output_keys={"rows", "median"},
+    )
+    plan = base_plan([{"step_id": "probe", "operation": "custom.robustness_probe",
+                       "inputs": {"dataset": {"$ref": "split.discovery"}},
+                       "depends_on": ["split"]},
+                      {"step_id": "split", "operation": "validation.temporal_split",
+                       "inputs": {"split_date": "2025-01-04"}}], ["probe"])
+    # The plan can list steps out of dependency order; executor topologically sorts it.
+    result = executor.execute_plan(plan, context())
+    assert result.outputs["probe"]["rows"] > 0
+    assert result.outputs["probe"]["median"] > 0
+
+
+def test_temporal_split_produces_disjoint_chronological_periods() -> None:
+    executor = build_default_executor()
+    plan = base_plan([{"step_id": "split", "operation": "validation.temporal_split",
+                       "inputs": {"split_date": "2025-01-04"}}], ["split"])
+    result = executor.execute_plan(plan, context())
+    discovery = result.outputs["split"]["discovery"]
+    validation = result.outputs["split"]["validation"]
+    assert discovery.timestamp.max() < validation.timestamp.min()
+    assert len(discovery) + len(validation) == len(panel())
+
+
+def test_plan_rejects_missing_dependency_and_unknown_reference() -> None:
+    with pytest.raises(ValidationError, match="unknown dependencies"):
+        base_plan([{"step_id": "a", "operation": "stats.correlation", "depends_on": ["missing"]}])
+    with pytest.raises(ValidationError, match="references unknown step"):
+        base_plan([{"step_id": "a", "operation": "stats.correlation",
+                    "inputs": {"left": {"$ref": "missing.signal"}}}])
+
+
+def test_plan_rejects_dependency_cycle() -> None:
+    with pytest.raises(ValidationError, match="cycle"):
+        base_plan([
+            {"step_id": "a", "operation": "custom.a", "depends_on": ["b"]},
+            {"step_id": "b", "operation": "custom.b", "depends_on": ["a"]},
+        ])
+
+
+def test_plan_rejects_reference_without_declared_dependency() -> None:
+    with pytest.raises(ValidationError, match="must declare referenced step"):
+        base_plan([
+            {"step_id": "a", "operation": "signal.evaluate",
+             "inputs": {"expression": {"kind": "feature", "feature": "x"}}},
+            {"step_id": "b", "operation": "stats.correlation",
+             "inputs": {"left": {"$ref": "a.signal"}}},
+        ])
+
+
+def test_unknown_operation_fails_with_step_context() -> None:
+    executor = build_default_executor()
+    plan = base_plan(
+        [{"step_id": "bad", "operation": "custom.not_registered"}],
+    )
+    plan.required_capabilities = ["custom.not_registered"]
+    with pytest.raises(ExperimentExecutionError, match="Unsupported required capabilities.*custom.not_registered"):
+        executor.execute_plan(plan, context())
+
+
+def test_preflight_reports_required_capability_omitted_from_workflow() -> None:
+    from quant_agent.research.plan_validator import PlanValidationError
+
+    plan = base_plan(
+        [{"step_id": "corr", "operation": "stats.correlation",
+          "inputs": {"left": [1.0, 2.0], "right": [2.0, 3.0]}}]
+    )
+    plan.required_capabilities = ["stats.permutation_test"]
+    with pytest.raises(PlanValidationError, match="declared but absent from the workflow"):
+        build_default_executor().execute_plan(plan, context())
+
+
+@pytest.mark.parametrize(
+    ("reference", "message"),
+    [("signal.not_a_real_output", "undeclared output"),
+     ("signal.expression", "expects series.*produces mapping")],
+)
+def test_static_reference_contract_rejects_missing_keys_and_known_type_mismatch(reference, message) -> None:
+    from quant_agent.research.plan_validator import PlanValidationError
+
+    plan = base_plan([
+        {"step_id": "signal", "operation": "signal.evaluate",
+         "inputs": {"expression": {"kind": "feature", "feature": "x"}}},
+        {"step_id": "corr", "operation": "stats.correlation", "depends_on": ["signal"],
+         "inputs": {"left": {"$ref": reference}, "right": pd.Series([1.0, 2.0])}},
+    ])
+    with pytest.raises(PlanValidationError, match=message):
+        build_default_executor().execute_plan(plan, context())
+
+
+def test_ridge_fit_rejects_inputs_that_do_not_follow_chronological_split() -> None:
+    from quant_agent.research.plan_validator import PlanValidationError
+
+    df = panel()
+    plan = base_plan([{
+        "step_id": "fit", "operation": "model.fit_ridge",
+        "inputs": {
+            "train_df": df.iloc[:8].copy(), "validation_df": df.iloc[8:].copy(),
+            "feature_columns": ["x"], "target_column": "y",
+        },
+    }])
+    with pytest.raises(PlanValidationError, match="reference a chronological split output directly"):
+        build_default_executor().execute_plan(plan, context(df))
+
+
+def test_ridge_fit_rejects_known_feature_construction_before_split() -> None:
+    from quant_agent.research.plan_validator import PlanValidationError
+
+    df = panel()
+    plan = base_plan([
+        {"step_id": "features", "operation": "p1.features.returns",
+         "inputs": {"panel": df, "price_column": "x", "periods": [1]}},
+        {"step_id": "split", "operation": "p1.validation.oos_split", "depends_on": ["features"],
+         "inputs": {"panel": {"$ref": "features.data"}, "split_date": "2025-01-04",
+                    "date_column": "timestamp"}},
+        {"step_id": "fit", "operation": "model.fit_ridge", "depends_on": ["split"],
+         "inputs": {"train_df": {"$ref": "split.result_1"},
+                    "validation_df": {"$ref": "split.result_2"},
+                    "feature_columns": ["x"], "target_column": "y",
+                    "date_column": "timestamp"}},
+    ])
+    with pytest.raises(PlanValidationError, match="feature operations ran before split"):
+        build_default_executor().execute_plan(plan, context(df))
+
+
+def test_operation_exception_is_wrapped_with_step_id() -> None:
+    executor = build_default_executor()
+    executor.register_operation(
+        "custom.fail",
+        lambda ctx, inputs: (_ for _ in ()).throw(RuntimeError("boom")),
+        required_inputs=set(),
+        output_keys={"error"},
+    )
+    plan = base_plan([{"step_id": "broken", "operation": "custom.fail"}])
+    with pytest.raises(ExperimentExecutionError, match="broken.*boom"):
+        executor.execute_plan(plan, context())
+
+
+def test_permutation_test_is_reproducible_and_returns_valid_p_value() -> None:
+    executor = build_default_executor()
+    plan = base_plan([
+        {"step_id": "signal", "operation": "signal.evaluate",
+         "inputs": {"expression": {"kind": "feature", "feature": "x"}}},
+        {"step_id": "permutation", "operation": "stats.permutation_test", "depends_on": ["signal"],
+         "inputs": {"signal": {"$ref": "signal.signal"}, "n_permutations": 100, "random_seed": 7}},
+    ], ["permutation"])
+    first = executor.execute_plan(plan, context()).outputs["permutation"]
+    second = executor.execute_plan(plan, context()).outputs["permutation"]
+    assert first["permutation_p_value"] == second["permutation_p_value"]
+    assert 0 < first["permutation_p_value"] <= 1
+
+
+def test_context_rejects_missing_feature_columns() -> None:
+    with pytest.raises(ValueError, match="missing columns"):
+        ExecutionContext(dataset=pd.DataFrame({"timestamp": ["2025-01-01"], "y": [1]}),
+                         dataset_id="toy_panel", feature_columns=["x"], target_column="y")
+
+
+def test_project1_ic_is_an_operation_inside_a_general_plan() -> None:
+    class FakeAdapter:
+        def __init__(self):
+            self.calls = []
+
+        def evaluate_signal_metrics(self, df, **kwargs):
+            self.calls.append((df, kwargs))
+            return {"ok": True, "mean_ic": 0.12, "mean_rank_ic": 0.15,
+                    "rows_evaluated": len(df)}
+
+    from quant_agent.research.experiment_executor import register_project1_ic_operation
+
+    adapter = FakeAdapter()
+    executor = build_default_executor()
+    register_project1_ic_operation(executor, adapter)
+    plan = base_plan([{
+        "step_id": "p1_ic", "operation": "project1.cross_sectional_ic",
+        "inputs": {"expression": {"kind": "feature", "feature": "x"},
+                   "signal_name": "candidate_x"},
+    }], ["p1_ic"])
+
+    result = executor.execute_plan(plan, context())
+    assert result.outputs["p1_ic"]["mean_ic"] == pytest.approx(0.12)
+    assert adapter.calls[0][0] is not None
+    assert adapter.calls[0][1]["signal_name"] == "candidate_x"
+
+
+def test_conditional_step_runs_only_when_metric_meets_predicate() -> None:
+    executor = build_default_executor()
+    executor.register_operation(
+        "custom.metric", lambda ctx, inputs: {"score": 0.8},
+        required_inputs=set(), output_keys={"score"},
+    )
+    executor.register_operation(
+        "custom.follow_up", lambda ctx, inputs: {"ran": True},
+        required_inputs=set(), output_keys={"ran"},
+    )
+    plan = base_plan([
+        {"step_id": "baseline", "operation": "custom.metric"},
+        {"step_id": "follow_up", "operation": "custom.follow_up",
+         "depends_on": ["baseline"],
+         "condition": {"ref": "baseline.score", "operator": "gt", "value": 0.5}},
+    ], ["follow_up"])
+    result = executor.execute_plan(plan, context())
+    assert result.outputs["follow_up"]["ran"] is True
+
+
+def test_conditional_step_is_marked_skipped_when_predicate_is_false() -> None:
+    executor = build_default_executor()
+    executor.register_operation(
+        "custom.metric", lambda ctx, inputs: {"score": 0.2},
+        required_inputs=set(), output_keys={"score"},
+    )
+    executor.register_operation(
+        "custom.follow_up", lambda ctx, inputs: {"ran": True},
+        required_inputs=set(), output_keys={"ran"},
+    )
+    plan = base_plan([
+        {"step_id": "baseline", "operation": "custom.metric"},
+        {"step_id": "follow_up", "operation": "custom.follow_up",
+         "depends_on": ["baseline"],
+         "condition": {"ref": "baseline.score", "operator": "gt", "value": 0.5}},
+    ], ["follow_up"])
+    result = executor.execute_plan(plan, context())
+    assert result.outputs["follow_up"]["skipped"] is True
+
+
+def test_condition_reference_must_be_a_declared_dependency() -> None:
+    with pytest.raises(ValidationError, match="must declare referenced step"):
+        base_plan([
+            {"step_id": "baseline", "operation": "custom.metric"},
+            {"step_id": "follow_up", "operation": "custom.follow_up",
+             "condition": {"ref": "baseline.score", "operator": "gt", "value": 0.5}},
+        ])
+def test_invalid_plan_is_rejected_before_any_handler_runs() -> None:
+    executor = ExperimentExecutor()
+    calls = []
+
+    executor.register_operation(
+        "custom.first",
+        lambda ctx, inputs: calls.append("first") or {"value": 1},
+    )
+    executor.register_operation(
+        "custom.second",
+        lambda ctx, inputs: calls.append("second") or {"value": 2},
+    )
+
+    # The first step is valid, but the second operation is not registered.
+    plan = base_plan([
+        {"step_id": "first", "operation": "custom.first", "inputs": {}},
+        {
+            "step_id": "second",
+            "operation": "custom.not_registered",
+            "depends_on": ["first"],
+            "inputs": {},
+        },
+    ])
+
+    with pytest.raises(ExperimentExecutionError):
+        executor.execute_plan(plan, context())
+
+    assert calls == []
+def test_missing_required_input_is_rejected_before_any_handler_runs() -> None:
+    from quant_agent.research.operation_registry import (
+        OperationDefinition,
+        OperationRegistry,
+    )
+    from quant_agent.research.plan_validator import (
+        PlanValidationError,
+        validate_plan,
+    )
+
+    calls = []
+    registry = OperationRegistry()
+    registry.register(
+        OperationDefinition(
+            name="custom.requires_input",
+            handler=lambda ctx, inputs: calls.append("ran") or {"value": 1},
+            required_inputs=frozenset({"required_value"}),
+            output_keys=frozenset({"value"}),
+        )
+    )
+
+    plan = base_plan([
+        {
+            "step_id": "first",
+            "operation": "custom.requires_input",
+            "inputs": {},
+        }
+    ])
+
+    with pytest.raises(PlanValidationError, match="missing inputs"):
+        validate_plan(
+            plan,
+            registry,
+            dataset=panel(),
+            feature_columns=["x"],
+        )
+
+    assert calls == []

@@ -1,0 +1,1575 @@
+{
+  "ok": true,
+  "operation": "catalogue",
+  "count": 61,
+  "operations": [
+    {
+      "operation": "alpha.cross_sectional_ic",
+      "implementation": "src.alpha_evaluation.ic.calculate_cross_sectional_ic",
+      "description": "Calculate daily cross-sectional IC.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "return_column",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "alpha.future_returns",
+      "implementation": "src.alpha_evaluation.ic.calculate_future_returns",
+      "description": "Construct forward returns from a price panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "horizon",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "alpha.ic_statistics",
+      "implementation": "src.alpha_evaluation.ic.calculate_ic_statistics",
+      "description": "Calculate summary statistics for an IC DataFrame.",
+      "inputs": [
+        "ic_df"
+      ],
+      "parameters": [
+        {
+          "name": "ic_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "alpha.rank_ic",
+      "implementation": "src.alpha_evaluation.ic.calculate_rank_ic",
+      "description": "Calculate daily cross-sectional Rank IC.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "return_column",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "alpha.summarize_ic",
+      "implementation": "src.alpha_evaluation.ic.summarize_ic",
+      "description": "Summarize an IC series.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "ic_series",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.apply_state_gate",
+      "implementation": "src.conditional_analysis.conditional_signal.apply_state_gate",
+      "description": "Gate a signal by a categorical state.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "active_state",
+          "required": true
+        },
+        {
+          "name": "output_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.compare_states",
+      "implementation": "src.conditional_analysis.state_analysis.compare_states",
+      "description": "Compare state-level performance.",
+      "inputs": [
+        "state_summary"
+      ],
+      "parameters": [
+        {
+          "name": "state_column",
+          "required": false
+        },
+        {
+          "name": "ic_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.date_state_ic",
+      "implementation": "src.conditional_analysis.state_analysis.calculate_date_state_ic",
+      "description": "Calculate daily IC by state.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "future_return_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "method",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.infer_interaction",
+      "implementation": "src.conditional_analysis.conditional_inference.infer_interaction_coefficient_series",
+      "description": "Infer a series of interaction coefficients.",
+      "inputs": [
+        "daily_results"
+      ],
+      "parameters": [
+        {
+          "name": "coefficient_column",
+          "required": false
+        },
+        {
+          "name": "max_lag",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.infer_state_difference",
+      "implementation": "src.conditional_analysis.conditional_inference.infer_state_difference",
+      "description": "Infer the difference between two state IC series.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "ic_a",
+          "required": true
+        },
+        {
+          "name": "ic_b",
+          "required": true
+        },
+        {
+          "name": "max_lag",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.interaction_coefficients",
+      "implementation": "src.conditional_analysis.interaction_analysis.calculate_daily_interaction_coefficients",
+      "description": "Calculate daily signal-state interaction coefficients.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "future_return_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "standardize_state",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.scale_binary_state",
+      "implementation": "src.conditional_analysis.conditional_signal.apply_binary_state_scaling",
+      "description": "Scale a signal by binary state multipliers.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "low_state_multiplier",
+          "required": false
+        },
+        {
+          "name": "high_state_multiplier",
+          "required": false
+        },
+        {
+          "name": "output_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.scale_clipped_state",
+      "implementation": "src.conditional_analysis.conditional_signal.apply_clipped_state_scaling",
+      "description": "Scale a signal with clipped state multipliers.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "state_coefficient",
+          "required": true
+        },
+        {
+          "name": "minimum_multiplier",
+          "required": false
+        },
+        {
+          "name": "maximum_multiplier",
+          "required": false
+        },
+        {
+          "name": "output_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.scale_continuous_state",
+      "implementation": "src.conditional_analysis.conditional_signal.apply_continuous_state_scaling",
+      "description": "Scale a signal using a continuous state.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "state_coefficient",
+          "required": true
+        },
+        {
+          "name": "output_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.standardize_state",
+      "implementation": "src.conditional_analysis.conditional_signal.standardize_state_cross_sectionally",
+      "description": "Cross-sectionally standardize a state variable.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "output_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.state_ic",
+      "implementation": "src.conditional_analysis.state_analysis.calculate_state_ic",
+      "description": "Calculate IC conditional on state.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "future_return_column",
+          "required": true
+        },
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "method",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.summarize_states",
+      "implementation": "src.conditional_analysis.state_analysis.calculate_state_summary",
+      "description": "Summarize state-level IC results.",
+      "inputs": [
+        "date_state_ic"
+      ],
+      "parameters": [
+        {
+          "name": "state_column",
+          "required": false
+        },
+        {
+          "name": "ic_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "conditional.winsorize_state",
+      "implementation": "src.conditional_analysis.conditional_signal.winsorize_state",
+      "description": "Winsorize a state variable.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "state_column",
+          "required": true
+        },
+        {
+          "name": "lower_quantile",
+          "required": false
+        },
+        {
+          "name": "upper_quantile",
+          "required": false
+        },
+        {
+          "name": "output_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "cross_sectional",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "costs.break_even_rate",
+      "implementation": "src.costs.transaction_costs.calculate_break_even_cost_rate",
+      "description": "Calculate the break-even transaction cost rate.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "incremental_returns",
+          "required": true
+        },
+        {
+          "name": "turnover",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "costs.net_returns",
+      "implementation": "src.costs.transaction_costs.calculate_net_portfolio_returns",
+      "description": "Calculate net portfolio returns after transaction costs.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "gross_returns",
+          "required": true
+        },
+        {
+          "name": "turnover",
+          "required": true
+        },
+        {
+          "name": "cost_rate",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "costs.summarize",
+      "implementation": "src.costs.transaction_costs.summarize_transaction_costs",
+      "description": "Summarize transaction costs.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "turnover",
+          "required": true
+        },
+        {
+          "name": "cost_rate",
+          "required": true
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "costs.transaction_costs",
+      "implementation": "src.costs.transaction_costs.calculate_transaction_costs",
+      "description": "Calculate transaction costs from turnover and cost rate.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "turnover",
+          "required": true
+        },
+        {
+          "name": "cost_rate",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "data.apply_corporate_actions",
+      "implementation": "src.data.corporate_actions.apply_adjustments",
+      "description": "Apply parsed corporate-action adjustments to price data.",
+      "inputs": [
+        "prices",
+        "actions"
+      ],
+      "parameters": [
+        {
+          "name": "price_columns",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "data.build_adjusted_research_panel",
+      "implementation": "src.data.corporate_actions.build_adjusted_research_panel",
+      "description": "Build an adjusted research panel.",
+      "inputs": [
+        "panel",
+        "usable_events"
+      ],
+      "parameters": [],
+      "side_effect": false
+    },
+    {
+      "operation": "data.build_nifty50_panel",
+      "implementation": "src.data.nifty50_research.build_nifty50_research_panel",
+      "description": "Build a NIFTY 50 research panel from canonical panel and membership data.",
+      "inputs": [
+        "canonical_panel",
+        "membership"
+      ],
+      "parameters": [],
+      "side_effect": false
+    },
+    {
+      "operation": "data.build_research_panel",
+      "implementation": "src.data.panel.build_research_panel",
+      "description": "Build the canonical research panel.",
+      "inputs": [
+        "nse_panel",
+        "membership"
+      ],
+      "parameters": [
+        {
+          "name": "start_date",
+          "required": false
+        },
+        {
+          "name": "end_date",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "data.clean_market_data",
+      "implementation": "src.data.cleaner.clean_market_data",
+      "description": "Clean a market-data DataFrame.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "require_series_eq",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "decay.cumulative_forward_returns",
+      "implementation": "src.signal_decay.decay.calculate_cumulative_forward_returns",
+      "description": "Calculate cumulative forward returns by horizon.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "horizons",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "decay.forward_returns",
+      "implementation": "src.signal_decay.decay.calculate_forward_returns",
+      "description": "Construct forward returns for multiple horizons.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "horizons",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "decay.ic",
+      "implementation": "src.signal_decay.decay.calculate_ic_decay",
+      "description": "Calculate signal IC decay over forward horizons.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "horizons",
+          "required": false
+        },
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "decay.infer_ic_decay",
+      "implementation": "src.signal_decay.decay_inference.infer_ic_decay",
+      "description": "Infer IC decay by horizon.",
+      "inputs": [
+        "ic_df"
+      ],
+      "parameters": [
+        {
+          "name": "horizons",
+          "required": false
+        },
+        {
+          "name": "bandwidth",
+          "required": false
+        },
+        {
+          "name": "horizon_column",
+          "required": false
+        },
+        {
+          "name": "ic_column",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "decay.infer_non_overlapping_ic_decay",
+      "implementation": "src.signal_decay.decay_inference.infer_non_overlapping_ic_decay",
+      "description": "Infer IC decay using non-overlapping observations.",
+      "inputs": [
+        "ic_df"
+      ],
+      "parameters": [
+        {
+          "name": "horizons",
+          "required": false
+        },
+        {
+          "name": "bandwidth",
+          "required": false
+        },
+        {
+          "name": "horizon_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "ic_column",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "falsification.parameter_robustness",
+      "implementation": "src.falsification.parameter_robustness.run_parameter_robustness",
+      "description": "Evaluate parameter sensitivity and robustness.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "lookbacks",
+          "required": false
+        },
+        {
+          "name": "holding_horizons",
+          "required": false
+        },
+        {
+          "name": "baseline_lookback",
+          "required": false
+        },
+        {
+          "name": "baseline_horizon",
+          "required": false
+        },
+        {
+          "name": "kwargs",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "falsification.placebo_permutation",
+      "implementation": "src.falsification.placebo_permutation.run_placebo_permutation_test",
+      "description": "Run the Project 1 placebo permutation test.",
+      "inputs": [
+        "panel"
+      ],
+      "parameters": [
+        {
+          "name": "portfolio_types",
+          "required": false
+        },
+        {
+          "name": "n_permutations",
+          "required": false
+        },
+        {
+          "name": "random_seed",
+          "required": false
+        },
+        {
+          "name": "n_quantiles",
+          "required": false
+        },
+        {
+          "name": "gross_exposure",
+          "required": false
+        },
+        {
+          "name": "hac_max_lag",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "falsification.regime_robustness",
+      "implementation": "src.falsification.regime_robustness.run_regime_robustness",
+      "description": "Evaluate signal robustness across regimes.",
+      "inputs": [
+        "raw_panel"
+      ],
+      "parameters": [
+        {
+          "name": "universe_name",
+          "required": true
+        },
+        {
+          "name": "spec",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "falsification.subperiod_stability",
+      "implementation": "src.falsification.subperiod_stability.run_subperiod_stability_analysis",
+      "description": "Evaluate signal stability across subperiods.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "return_column",
+          "required": true
+        },
+        {
+          "name": "subperiods",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        },
+        {
+          "name": "n_quantiles",
+          "required": false
+        },
+        {
+          "name": "gross_exposure",
+          "required": false
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "falsification.universe_robustness",
+      "implementation": "src.falsification.universe_robustness.run_universe_experiment",
+      "description": "Run the Project 1 universe robustness experiment.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "universe_name",
+          "required": true
+        },
+        {
+          "name": "spec",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "features.liquidity",
+      "implementation": "src.data.features.liquidity.add_liquidity_features",
+      "description": "Add liquidity features to a panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "volume_column",
+          "required": false
+        },
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "turnover_column",
+          "required": false
+        },
+        {
+          "name": "shares_outstanding_column",
+          "required": false
+        },
+        {
+          "name": "window",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        },
+        {
+          "name": "exclude_current_from_average",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "features.returns",
+      "implementation": "src.data.features.returns.add_return_features",
+      "description": "Add return features to a panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "price_column",
+          "required": false
+        },
+        {
+          "name": "periods",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "features.volatility",
+      "implementation": "src.data.features.volatility.add_volatility_features",
+      "description": "Add volatility features to a panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "windows",
+          "required": false
+        },
+        {
+          "name": "annualize",
+          "required": false
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        },
+        {
+          "name": "lag_state",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "features.volume",
+      "implementation": "src.data.features.volume.add_volume_features",
+      "description": "Add volume features to a panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "volume_column",
+          "required": false
+        },
+        {
+          "name": "window",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        },
+        {
+          "name": "volume_threshold",
+          "required": false
+        },
+        {
+          "name": "exclude_current_from_average",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "inference.confidence_interval",
+      "implementation": "src.alpha_evaluation.inference.calculate_confidence_interval",
+      "description": "Calculate a confidence interval for an estimate.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "mean_ic",
+          "required": true
+        },
+        {
+          "name": "standard_error",
+          "required": true
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "inference.effective_sample_size",
+      "implementation": "src.alpha_evaluation.inference.estimate_effective_sample_size",
+      "description": "Estimate effective sample size from an IC series.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "ic_series",
+          "required": true
+        },
+        {
+          "name": "max_lag",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "inference.hac_standard_error",
+      "implementation": "src.alpha_evaluation.inference.calculate_hac_standard_error",
+      "description": "Calculate a HAC standard error for mean IC.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "ic_series",
+          "required": true
+        },
+        {
+          "name": "bandwidth",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "inference.test_ic_significance",
+      "implementation": "src.alpha_evaluation.inference.test_ic_significance",
+      "description": "Run Project 1's IC significance inference.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "ic_series",
+          "required": true
+        },
+        {
+          "name": "bandwidth",
+          "required": true
+        },
+        {
+          "name": "alpha",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        },
+        {
+          "name": "min_observations",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "portfolio.construct_long_short",
+      "implementation": "src.portfolio.construction.build_equal_weight_long_short_portfolio",
+      "description": "Construct an equal-weight long-short portfolio.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": true
+        },
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "n_quantiles",
+          "required": false
+        },
+        {
+          "name": "gross_exposure",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "portfolio.exposure_statistics",
+      "implementation": "src.portfolio.construction.calculate_exposure_statistics",
+      "description": "Calculate portfolio exposure statistics.",
+      "inputs": [
+        "weights"
+      ],
+      "parameters": [
+        {
+          "name": "weight_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "portfolio.returns",
+      "implementation": "src.portfolio.construction.calculate_portfolio_returns",
+      "description": "Calculate portfolio returns from weights.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "weight_column",
+          "required": false
+        },
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "portfolio.turnover",
+      "implementation": "src.portfolio.construction.calculate_turnover",
+      "description": "Calculate portfolio turnover from weights.",
+      "inputs": [
+        "weights"
+      ],
+      "parameters": [
+        {
+          "name": "weight_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "group_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.annualized_volatility",
+      "implementation": "src.risk.portfolio_risk.calculate_annualized_volatility",
+      "description": "Calculate annualized portfolio volatility.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "returns",
+          "required": true
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.factor_hac_inference",
+      "implementation": "src.risk.factor_inference.calculate_factor_hac_inference",
+      "description": "Run HAC inference for factor regression.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "portfolio_returns",
+          "required": true
+        },
+        {
+          "name": "factor_returns",
+          "required": true
+        },
+        {
+          "name": "risk_free_rate",
+          "required": false
+        },
+        {
+          "name": "bandwidth",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.factor_neutralization",
+      "implementation": "src.risk.factor_neutralization.run_factor_neutralization",
+      "description": "Evaluate factor-neutralized portfolio performance.",
+      "inputs": [
+        "panel"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": false
+        },
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "portfolio_types",
+          "required": false
+        },
+        {
+          "name": "include_momentum",
+          "required": false
+        },
+        {
+          "name": "include_size",
+          "required": false
+        },
+        {
+          "name": "include_value",
+          "required": false
+        },
+        {
+          "name": "hac_max_lag",
+          "required": false
+        },
+        {
+          "name": "confidence_level",
+          "required": false
+        },
+        {
+          "name": "n_quantiles",
+          "required": false
+        },
+        {
+          "name": "gross_exposure",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.factor_regression",
+      "implementation": "src.risk.factor_analysis.calculate_factor_regression",
+      "description": "Run factor regression on portfolio returns.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "portfolio_returns",
+          "required": true
+        },
+        {
+          "name": "factor_returns",
+          "required": true
+        },
+        {
+          "name": "risk_free_rate",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.jensens_alpha",
+      "implementation": "src.risk.portfolio_risk.calculate_jensens_alpha",
+      "description": "Calculate Jensen's alpha.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "portfolio_returns",
+          "required": true
+        },
+        {
+          "name": "benchmark_returns",
+          "required": true
+        },
+        {
+          "name": "risk_free_rate",
+          "required": false
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.market_beta",
+      "implementation": "src.risk.portfolio_risk.calculate_market_beta",
+      "description": "Calculate portfolio market beta.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "portfolio_returns",
+          "required": true
+        },
+        {
+          "name": "benchmark_returns",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.max_drawdown",
+      "implementation": "src.risk.portfolio_risk.calculate_max_drawdown",
+      "description": "Calculate maximum drawdown.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "returns",
+          "required": true
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "risk.sortino_ratio",
+      "implementation": "src.risk.portfolio_risk.calculate_sortino_ratio",
+      "description": "Calculate the Sortino ratio.",
+      "inputs": [],
+      "parameters": [
+        {
+          "name": "returns",
+          "required": true
+        },
+        {
+          "name": "target_return",
+          "required": false
+        },
+        {
+          "name": "periods_per_year",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "signals.add_reversal_features",
+      "implementation": "src.signals.reversal.add_reversal_signals",
+      "description": "Add reversal signal columns to a panel.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "lookback_periods",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "symbol_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "signals.reversal",
+      "implementation": "src.signals.reversal.calculate_reversal_signal",
+      "description": "Calculate a reversal signal.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "return_column",
+          "required": true
+        },
+        {
+          "name": "signal_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "symbol_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "validation.chronological_split",
+      "implementation": "src.validation.oos.chronological_oos_split",
+      "description": "Split a panel chronologically into development and OOS samples.",
+      "inputs": [
+        "df"
+      ],
+      "parameters": [
+        {
+          "name": "split_date",
+          "required": true
+        },
+        {
+          "name": "date_column",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    },
+    {
+      "operation": "validation.evaluate_oos",
+      "implementation": "src.validation.oos_engine.run_oos_evaluation",
+      "description": "Evaluate a signal out of sample.",
+      "inputs": [
+        "development_df",
+        "oos_df"
+      ],
+      "parameters": [
+        {
+          "name": "signal_column",
+          "required": false
+        },
+        {
+          "name": "return_column",
+          "required": false
+        },
+        {
+          "name": "date_column",
+          "required": false
+        },
+        {
+          "name": "symbol_column",
+          "required": false
+        },
+        {
+          "name": "n_quantiles",
+          "required": false
+        },
+        {
+          "name": "gross_exposure",
+          "required": false
+        }
+      ],
+      "side_effect": false
+    }
+  ]
+}
