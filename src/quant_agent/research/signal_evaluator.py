@@ -139,6 +139,11 @@ def evaluate_signal(
             if operator == "absolute":
                 return values.abs()
 
+            if operator == "log":
+                # Non-positive values are undefined for the real logarithm. Keep
+                # row alignment and represent those observations as missing.
+                return np.log(values.where(values > 0))
+
             if operator == "rank":
                 return values.groupby(
                     df[timestamp_column], sort=False

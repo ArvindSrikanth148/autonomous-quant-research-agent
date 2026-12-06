@@ -8,7 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from collections.abc import Callable, Mapping
+import re
 from typing import Any
+from types import MappingProxyType
+import json
 
 import pandas as pd
 
@@ -19,6 +22,10 @@ from quant_agent.research.operation_registry import (
     OperationRegistry,
 )
 from quant_agent.research.plan_validator import validate_plan
+from quant_agent.research.operation_contracts import CompatibilityStatus, evaluate_compatibility
+from quant_agent.research.runtime_lineage import (
+    connection_evidence, propagate_output_lineage, resource_fingerprint, root_lineage,
+)
 
 
 LegacyHandler = Callable[[Mapping[str, Any]], Mapping[str, Any]]
@@ -40,6 +47,7 @@ class ExecutionContext:
     timestamp_column: str = "timestamp"
     entity_column: str | None = "entity"
     metadata: dict[str, Any] = field(default_factory=dict)
+    context_resources: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.dataset, pd.DataFrame):
@@ -57,6 +65,32 @@ class ExecutionContext:
             missing.add(self.entity_column)
         if missing:
             raise ValueError(f"Execution dataset is missing columns: {sorted(missing)}")
+        if "research_dataset" in self.context_resources:
+            raise ValueError("research_dataset is a reserved execution-context resource")
+        if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", name)
+               for name in self.context_resources):
+            raise ValueError("context resource names must be stable identifiers")
+        for name, resource in self.context_resources.items():
+            if isinstance(resource, (pd.DataFrame, pd.Series)):
+                continue
+            try:
+                json.dumps(resource, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    f"context resource {name!r} must be a DataFrame, Series, or finite JSON value"
+                ) from exc
+        self.context_resources = MappingProxyType(dict(self.context_resources))
+
+    def available_context_resources(self) -> dict[str, Any]:
+        return {"research_dataset": self.dataset, **dict(self.context_resources)}
+
+    def context_resource_types(self) -> dict[str, str]:
+        def kind(value: Any) -> str:
+            if isinstance(value, pd.DataFrame): return "dataframe"
+            if isinstance(value, pd.Series): return "series"
+            if isinstance(value, Mapping): return "mapping"
+            return "scalar"
+        return {name: kind(value) for name, value in self.available_context_resources().items()}
 
 
 @dataclass
@@ -70,6 +104,8 @@ class ExperimentRunResult:
     started_at: datetime
     completed_at: datetime
     error: str | None = None
+    runtime_lineage: dict[str, Any] = field(default_factory=dict)
+    runtime_compatibility: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Return run metadata and step summaries without serializing raw artifacts."""
@@ -81,6 +117,8 @@ class ExperimentRunResult:
             "started_at": self.started_at.isoformat(),
             "completed_at": self.completed_at.isoformat(),
             "error": self.error,
+            "runtime_lineage": self.runtime_lineage,
+            "runtime_compatibility": self.runtime_compatibility,
         }
 
 
@@ -205,6 +243,9 @@ class ExperimentExecutor:
                 preflight_registry,
                 dataset=context.dataset,
                 feature_columns=context.feature_columns,
+                timestamp_column=context.timestamp_column,
+                target_column=context.target_column,
+                context_resource_types=context.context_resource_types(),
             )
         else:
             # Compatibility for directly constructed executors without a registry.
@@ -217,8 +258,32 @@ class ExperimentExecutor:
                     )
 
         started = datetime.now(timezone.utc)
+        from quant_agent.research.research_request_service import fingerprint_execution_context
+        dataset_fingerprint = fingerprint_execution_context(context)
+        root_evidence = root_lineage(
+            context.dataset, dataset_id=context.dataset_id,
+            dataset_fingerprint=dataset_fingerprint,
+            timestamp_column=context.timestamp_column, entity_column=context.entity_column,
+        )
+        context_lineages = {"research_dataset": root_evidence}
+        for resource_name, resource in context.context_resources.items():
+            if isinstance(resource, pd.DataFrame) and not resource.empty:
+                ts_column = context.timestamp_column if context.timestamp_column in resource else None
+                context_lineages[resource_name] = root_lineage(
+                    resource, dataset_id=f"{context.dataset_id}:{resource_name}",
+                    dataset_fingerprint=resource_fingerprint(resource),
+                    timestamp_column=ts_column or resource.columns[0],
+                    entity_column=context.entity_column if context.entity_column in resource else None,
+                ) if ts_column else root_lineage(
+                    resource.assign(__lineage_date__=pd.Timestamp("1970-01-01")),
+                    dataset_id=f"{context.dataset_id}:{resource_name}",
+                    dataset_fingerprint=resource_fingerprint(resource),
+                    timestamp_column="__lineage_date__", entity_column=None,
+                )
         artifacts: dict[str, dict[str, Any]] = {}
         summaries: dict[str, dict[str, Any]] = {}
+        output_lineage: dict[str, dict[str, Any]] = {}
+        runtime_compatibility: dict[str, Any] = {}
         try:
             for step_id in order:
                 step = by_id[step_id]
@@ -232,7 +297,16 @@ class ExperimentExecutor:
                     artifacts[step_id] = skipped
                     summaries[step_id] = dict(skipped)
                     continue
-                resolved_inputs = self._resolve_references(step.inputs, artifacts)
+                resolved_inputs = self._resolve_context_and_references(
+                    step.inputs, artifacts, context.available_context_resources()
+                )
+                input_lineage = self._collect_input_lineage(
+                    step.inputs, output_lineage, context_lineages
+                )
+                if self._operation_registry is not None:
+                    self._validate_runtime_edges(
+                        step, by_id, output_lineage, input_lineage, runtime_compatibility
+                    )
                 try:
                     result = handler(context, resolved_inputs)
                 except Exception as exc:
@@ -242,11 +316,41 @@ class ExperimentExecutor:
                 normalized = self._normalize_result(result, step.operation)
                 artifacts[step_id] = normalized
                 summaries[step_id] = self._summarize_result(normalized)
+                definition = (
+                    self._operation_registry.get(step.operation)
+                    if self._operation_registry is not None else None
+                )
+                port_evidence: dict[str, Any] = {}
+                for output_key, output_value in normalized.items():
+                    rule = definition.lineage_policy.outputs.get(output_key) if definition else None
+                    split_date = resolved_inputs.get(rule.split_date_input) if rule and rule.split_date_input else None
+                    date_column = (
+                        resolved_inputs.get(rule.date_column_input, context.timestamp_column)
+                        if rule and rule.date_column_input else context.timestamp_column
+                    )
+                    port_evidence[output_key] = propagate_output_lineage(
+                        rule=rule, output=output_value, resolved_inputs=resolved_inputs,
+                        input_lineage=input_lineage, context_lineage=root_evidence,
+                        operation=step.operation, split_date=split_date,
+                        context_dataset=context.dataset,
+                        date_column=date_column,
+                        declared_schema=(
+                            definition.contract_for_output(output_key).dataframe_schema
+                            if definition and definition.contract_for_output(output_key)
+                            else None
+                        ),
+                    )
+                output_lineage[step_id] = port_evidence
             selected = plan.output_steps or [order[-1]]
             return ExperimentRunResult(
                 experiment_id=str(plan.experiment_id), status="succeeded",
                 step_results=summaries, outputs={step_id: artifacts[step_id] for step_id in selected},
                 started_at=started, completed_at=datetime.now(timezone.utc),
+                runtime_lineage={
+                    step_id: {key: self._lineage_json(value) for key, value in ports.items()}
+                    for step_id, ports in output_lineage.items()
+                },
+                runtime_compatibility=runtime_compatibility,
             )
         except Exception as exc:
             raise ExperimentExecutionError(
@@ -289,6 +393,108 @@ class ExperimentExecutor:
         if isinstance(value, list):
             return [cls._resolve_references(child, artifacts) for child in value]
         return value
+
+    @classmethod
+    def _resolve_context_and_references(
+        cls, value: Any, artifacts: Mapping[str, Mapping[str, Any]], resources: Mapping[str, Any]
+    ) -> Any:
+        if isinstance(value, Mapping):
+            if "$context" in value:
+                if set(value) != {"$context"} or not isinstance(value["$context"], str):
+                    raise ExperimentExecutionError("context binding must contain only '$context'")
+                name = value["$context"]
+                if name not in resources:
+                    raise ExperimentExecutionError(f"Unknown context resource {name!r}")
+                return resources[name]
+            if set(value) == {"$ref"}:
+                return cls._resolve_references(dict(value), artifacts)
+            if any(isinstance(key, str) and key.startswith("$") for key in value):
+                raise ExperimentExecutionError("unsupported or untrusted reserved reference object")
+            return {
+                key: cls._resolve_context_and_references(child, artifacts, resources)
+                for key, child in value.items()
+            }
+        if isinstance(value, list):
+            return [cls._resolve_context_and_references(child, artifacts, resources) for child in value]
+        return value
+
+    @staticmethod
+    def _lineage_json(evidence: Any) -> dict[str, Any]:
+        from dataclasses import fields
+        from datetime import datetime
+        def json_value(value: Any) -> Any:
+            if isinstance(value, datetime): return value.isoformat()
+            if isinstance(value, Mapping): return {str(k): json_value(v) for k, v in value.items()}
+            if isinstance(value, (tuple, list)): return [json_value(v) for v in value]
+            return value
+        return {
+            item.name: json_value(getattr(evidence, item.name))
+            for item in fields(evidence) if item.name != "_trust_seal"
+        } | {"trusted": evidence.is_trusted}
+
+    @staticmethod
+    def _collect_input_lineage(
+        planned_inputs: Mapping[str, Any],
+        output_lineage: Mapping[str, Mapping[str, Any]],
+        context_lineages: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for name, value in planned_inputs.items():
+            if isinstance(value, Mapping) and set(value) == {"$context"}:
+                if value["$context"] in context_lineages:
+                    found[name] = context_lineages[value["$context"]]
+            elif isinstance(value, Mapping) and set(value) == {"$ref"}:
+                ref = value["$ref"]
+                producer, dot, port = ref.partition(".")
+                evidence = output_lineage.get(producer, {}).get(port) if dot else None
+                if evidence is not None: found[name] = evidence
+        return found
+
+    def _validate_runtime_edges(
+        self,
+        step: Any,
+        steps: Mapping[str, Any],
+        output_lineage: Mapping[str, Mapping[str, Any]],
+        input_lineage: Mapping[str, Any],
+        diagnostics: dict[str, Any],
+    ) -> None:
+        if self._operation_registry is None:
+            return
+        consumer = self._operation_registry.get(step.operation)
+        related = dict(input_lineage)
+        for input_name, planned in step.inputs.items():
+            if not isinstance(planned, Mapping) or set(planned) != {"$ref"}:
+                continue
+            producer_id, dot, output_key = planned["$ref"].partition(".")
+            if not dot:
+                continue
+            producer = self._operation_registry.get(steps[producer_id].operation)
+            runtime = connection_evidence(
+                output_lineage.get(producer_id, {}).get(output_key),
+                input_lineage.get(input_name), related,
+            )
+            result = evaluate_compatibility(
+                producer.contract_for_output(output_key),
+                consumer.contract_for_input(input_name), runtime, require_trusted=True,
+            )
+            edge_name = f"{producer.name}.{output_key}->{consumer.name}.{input_name}"
+            diagnostics[edge_name] = {
+                "status": result.status.value,
+                "matched_constraints": list(result.matched_constraints),
+                "missing_evidence": list(result.missing_evidence),
+                "incompatibilities": list(result.incompatibilities),
+            }
+            if result.status is CompatibilityStatus.INCOMPATIBLE:
+                raise ExperimentExecutionError(
+                    f"Incompatible runtime connection {producer.name}.{output_key} -> "
+                    f"{consumer.name}.{input_name}: {'; '.join(result.incompatibilities)}"
+                )
+            if (consumer.contract_for_input(input_name).require_runtime_confirmation
+                    and result.status is not CompatibilityStatus.CONFIRMED):
+                raise ExperimentExecutionError(
+                    f"Required runtime evidence is unavailable for {producer.name}.{output_key} -> "
+                    f"{consumer.name}.{input_name}: {'; '.join(result.missing_evidence)}"
+                )
 
     @classmethod
     def _condition_passes(

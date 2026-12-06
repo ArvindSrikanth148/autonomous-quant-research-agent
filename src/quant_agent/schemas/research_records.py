@@ -15,6 +15,8 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from quant_agent.schemas.execution import ExperimentPlan
+from quant_agent.schemas.research_knowledge import ResearchKnowledgeState
+from quant_agent.schemas.scientific_artifacts import ScientificArtifactMetadata
 
 RecordId = str
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -60,6 +62,16 @@ class HypothesisRecord(StrictRecord):
     hypothesis_id: RecordId = Field(default_factory=lambda: uuid4().hex, pattern=ID_PATTERN.pattern)
     statement: str = Field(min_length=10, max_length=3000)
     status: Literal["proposed", "testing", "supported", "contradicted", "inconclusive", "withdrawn"]
+    economic_mechanism: str | None = Field(default=None, max_length=2000)
+    prediction: str | None = Field(default=None, max_length=2000)
+    assumptions: list[str] = Field(default_factory=list, max_length=100)
+    falsification_criteria: list[str] = Field(default_factory=list, max_length=100)
+    horizon: str | None = Field(default=None, max_length=200)
+    universe: str | None = Field(default=None, max_length=500)
+    revision_number: int = Field(default=1, ge=1)
+    parent_hypothesis_id: RecordId | None = Field(default=None, pattern=ID_PATTERN.pattern)
+    revision_rationale: str | None = Field(default=None, max_length=4000)
+    revision_evidence_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
     supporting_evidence_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
     contradicting_evidence_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
 
@@ -68,6 +80,16 @@ class HypothesisRecord(StrictRecord):
         all_ids = self.supporting_evidence_ids + self.contradicting_evidence_ids
         if len(all_ids) != len(set(all_ids)):
             raise ValueError("hypothesis evidence references must be unique and non-conflicting")
+        if self.revision_number == 1 and self.parent_hypothesis_id is not None:
+            raise ValueError("initial hypotheses cannot have a parent hypothesis")
+        if self.revision_number > 1 and (
+            self.parent_hypothesis_id is None
+            or not self.revision_rationale
+            or not self.revision_evidence_ids
+        ):
+            raise ValueError("revised hypotheses require a parent, rationale, and evidence")
+        if len(self.revision_evidence_ids) != len(set(self.revision_evidence_ids)):
+            raise ValueError("revision_evidence_ids must be unique")
         return self
 
 
@@ -80,6 +102,7 @@ class ArtifactReference(StrictRecord):
         default=None,
         description="True/false if known; null means retention has not been established.",
     )
+    scientific_metadata: ScientificArtifactMetadata | None = None
 
 
 class ReproducibilityRecord(StrictRecord):
@@ -115,6 +138,7 @@ class ExperimentRecord(StrictRecord):
     hypothesis_ids: list[RecordId] = Field(min_length=1, max_length=100)
     parent_experiment_ids: list[RecordId] = Field(default_factory=list, max_length=100)
     related_experiment_ids: list[RecordId] = Field(default_factory=list, max_length=100)
+    consumed_artifact_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
     plan: ExperimentPlan
     trusted_operation_ids: list[str] = Field(default_factory=list, max_length=100)
     input_dataset_ids: list[str] = Field(default_factory=list, max_length=100)
@@ -132,10 +156,13 @@ class ExperimentRecord(StrictRecord):
     metrics: dict[str, Any] = Field(default_factory=dict)
     failure_details: str | None = Field(default=None, max_length=5000)
     evaluation_results: dict[str, Any] | None = None
+    planning_trace: dict[str, Any] = Field(default_factory=dict)
+    runtime_lineage: dict[str, Any] = Field(default_factory=dict)
+    runtime_compatibility: dict[str, Any] = Field(default_factory=dict)
     evidence_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
     reproducibility: ReproducibilityRecord
 
-    @field_validator("parameters", "outputs", "metrics", "evaluation_results")
+    @field_validator("parameters", "outputs", "metrics", "evaluation_results", "planning_trace", "runtime_lineage", "runtime_compatibility")
     @classmethod
     def json_fields(cls, value: Any, info: Any) -> Any:
         return None if value is None else _validate_json(value, info.field_name)
@@ -153,6 +180,10 @@ class ExperimentRecord(StrictRecord):
             raise ValueError("an experiment cannot be its own parent or related experiment")
         if len(self.hypothesis_ids) != len(set(self.hypothesis_ids)):
             raise ValueError("hypothesis_ids must be unique")
+        if len(self.consumed_artifact_ids) != len(set(self.consumed_artifact_ids)):
+            raise ValueError("consumed_artifact_ids must be unique")
+        if not set(self.consumed_artifact_ids).issubset({item.artifact_id for item in self.input_artifacts}):
+            raise ValueError("consumed artifacts must be recorded as experiment inputs")
         if self.execution_status in {"failed", "uncertain"} and not self.failure_details:
             raise ValueError("failed or uncertain experiments require failure_details")
         if self.completed_at and self.started_at and self.completed_at < self.started_at:
@@ -222,11 +253,47 @@ class AnalyticalConclusion(StrictRecord):
     limitations: list[str] = Field(default_factory=list, max_length=500)
 
 
+class FinalResearchReport(StrictRecord):
+    """Persisted, evidence-linked synthesis of a completed research session."""
+
+    original_hypothesis_id: RecordId = Field(pattern=ID_PATTERN.pattern)
+    hypothesis_revision_ids: list[RecordId] = Field(default_factory=list, max_length=100)
+    experiment_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
+    evidence_ids: list[RecordId] = Field(default_factory=list, max_length=5000)
+    supporting_evidence_ids: list[RecordId] = Field(default_factory=list, max_length=5000)
+    contradicting_evidence_ids: list[RecordId] = Field(default_factory=list, max_length=5000)
+    verdict: Literal["provisionally_supported", "rejected", "inconclusive"]
+    summary: str = Field(min_length=10, max_length=8000)
+    economic_viability: Literal["supported", "unsupported", "inconclusive", "not_evaluated"]
+    limitations: list[str] = Field(min_length=1, max_length=1000)
+    uncertainty: list[str] = Field(default_factory=list, max_length=1000)
+    stopping_reason: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def evidence_lists_are_consistent(self) -> FinalResearchReport:
+        if len(self.evidence_ids) != len(set(self.evidence_ids)):
+            raise ValueError("final report evidence_ids must be unique")
+        stances = set(self.supporting_evidence_ids + self.contradicting_evidence_ids)
+        if not stances.issubset(self.evidence_ids):
+            raise ValueError("final report stance evidence must be included in evidence_ids")
+        if set(self.supporting_evidence_ids) & set(self.contradicting_evidence_ids):
+            raise ValueError("final report evidence cannot support and contradict simultaneously")
+        return self
+
+
 class StoppingRule(StrictRecord):
     """Small executable session stop rules; free-text conditions remain descriptive."""
 
     kind: Literal["max_experiments", "max_failures"]
     threshold: int = Field(ge=1)
+
+
+class EvidenceAssessment(StrictRecord):
+    """An interpretation of a persisted evidence item, not a mutation of the result."""
+
+    evidence_id: RecordId = Field(pattern=ID_PATTERN.pattern)
+    assessment: Literal["supports", "contradicts", "inconclusive"]
+    rationale: str = Field(min_length=10, max_length=2000)
 
 
 class ResearchDecisionRecord(StrictRecord):
@@ -241,6 +308,10 @@ class ResearchDecisionRecord(StrictRecord):
     status: Literal["proposed", "accepted", "rejected"]
     rationale: str = Field(min_length=10, max_length=4000)
     evidence_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
+    evidence_assessments: list["EvidenceAssessment"] = Field(default_factory=list, max_length=1000)
+    active_hypothesis_ids: list[RecordId] = Field(default_factory=list, max_length=100)
+    context_snapshot: dict[str, Any] | None = None
+    interpretation_payload: dict[str, Any] | None = None
     unresolved_questions: list[str] = Field(default_factory=list, max_length=500)
     next_research_question: str = Field(min_length=10, max_length=2000)
     next_context: str = Field(min_length=1, max_length=8000)
@@ -255,6 +326,11 @@ class ResearchDecisionRecord(StrictRecord):
         if value is not None and (value.tzinfo is None or value.utcoffset() is None):
             raise ValueError("decision timestamps must be timezone-aware")
         return value
+
+    @field_validator("context_snapshot", "interpretation_payload")
+    @classmethod
+    def decision_payloads_are_json(cls, value: dict[str, Any] | None, info: Any) -> Any:
+        return None if value is None else _validate_json(value, info.field_name)
 
     @model_validator(mode="after")
     def status_fields_match(self) -> ResearchDecisionRecord:
@@ -300,6 +376,7 @@ class ResearchActionRecord(StrictRecord):
     updated_at: datetime
     error: str | None = Field(default=None, max_length=5000)
     recovery_note: str | None = Field(default=None, max_length=2000)
+    planning_trace: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("created_at", "updated_at")
     @classmethod
@@ -327,6 +404,11 @@ class ResearchActionRecord(StrictRecord):
         if self.status == "rejected" and not self.error:
             raise ValueError("rejected actions require an error reason")
         return self
+
+    @field_validator("planning_trace")
+    @classmethod
+    def planning_trace_is_json(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_json(value, "planning_trace")
 
 
 class UncertainExecutionResolution(StrictRecord):
@@ -368,6 +450,8 @@ class ResearchSessionRecord(StrictRecord):
     limitations: list[str] = Field(max_length=1000)
     unresolved_questions: list[str] = Field(max_length=1000)
     conclusions: list[AnalyticalConclusion] = Field(default_factory=list, max_length=1000)
+    research_knowledge: ResearchKnowledgeState = Field(default_factory=ResearchKnowledgeState)
+    final_report: FinalResearchReport | None = None
     decisions: list[ResearchDecisionRecord] = Field(default_factory=list, max_length=5000)
     actions: list[ResearchActionRecord] = Field(default_factory=list, max_length=5000)
     execution_resolutions: list[UncertainExecutionResolution] = Field(
@@ -431,12 +515,66 @@ class ResearchSessionRecord(StrictRecord):
             ):
                 raise ValueError("experiment evidence_ids must refer to evidence it originated")
         evidence_by_id = {item.evidence_id: item for item in self.evidence}
+        knowledge_evidence_ids = {item.evidence_id for item in self.evidence}
+        knowledge_hypothesis_ids = set(hypotheses)
+        for item in self.research_knowledge.hypotheses:
+            if item.hypothesis_id not in knowledge_hypothesis_ids:
+                raise ValueError("research knowledge references an unknown hypothesis")
+        for item in self.research_knowledge.findings:
+            if not set(item.evidence_ids).issubset(knowledge_evidence_ids):
+                raise ValueError("research knowledge finding references unknown evidence")
+        for item in self.research_knowledge.hypotheses:
+            linked = item.supporting_evidence_ids + item.contradicting_evidence_ids
+            if not set(linked).issubset(knowledge_evidence_ids):
+                raise ValueError("research knowledge hypothesis references unknown evidence")
+            if any(not set(revision.evidence_ids).issubset(knowledge_evidence_ids) for revision in item.assessment_history):
+                raise ValueError("research knowledge assessment history references unknown evidence")
+            for evidence_id in item.supporting_evidence_ids:
+                record = evidence_by_id[evidence_id]
+                if record.stance != "supports" or item.hypothesis_id not in record.hypothesis_ids:
+                    raise ValueError("research knowledge supporting evidence has inconsistent stance/link")
+            for evidence_id in item.contradicting_evidence_ids:
+                record = evidence_by_id[evidence_id]
+                if record.stance != "contradicts" or item.hypothesis_id not in record.hypothesis_ids:
+                    raise ValueError("research knowledge contradicting evidence has inconsistent stance/link")
+        for item in self.research_knowledge.unresolved_questions + self.research_knowledge.assumptions:
+            if not set(item.evidence_ids).issubset(knowledge_evidence_ids):
+                raise ValueError("research knowledge item references unknown evidence")
+        for item in self.research_knowledge.experiment_dependencies:
+            if item.experiment_id not in experiments or not set(item.depends_on_experiment_ids).issubset(experiments):
+                raise ValueError("research knowledge dependencies reference unknown experiments")
+        for item in self.research_knowledge.candidate_follow_ups:
+            if item.hypothesis_id is not None and item.hypothesis_id not in hypotheses:
+                raise ValueError("research knowledge candidate references unknown hypothesis")
+            if not set(item.evidence_ids).issubset(knowledge_evidence_ids):
+                raise ValueError("research knowledge candidate references unknown evidence")
+        for finding in self.research_knowledge.findings:
+            for metric_name, metric_value in finding.metrics.items():
+                if not any(metric_name in evidence_by_id[item].metrics
+                           and evidence_by_id[item].metrics[metric_name] == metric_value
+                           for item in finding.evidence_ids):
+                    raise ValueError("research knowledge finding metric is not present in cited evidence")
         for item in self.evidence:
             if item.originating_experiment_id not in experiments:
                 raise ValueError("evidence references an unknown originating experiment")
             if not set(item.hypothesis_ids).issubset(hypotheses):
                 raise ValueError("evidence references an unknown hypothesis")
         for hypothesis in self.hypotheses:
+            if hypothesis.parent_hypothesis_id is not None:
+                parent = next(
+                    (item for item in self.hypotheses
+                     if item.hypothesis_id == hypothesis.parent_hypothesis_id),
+                    None,
+                )
+                if parent is None or hypothesis.revision_number != parent.revision_number + 1:
+                    raise ValueError("hypothesis revision must reference its immediate predecessor")
+                if not set(hypothesis.revision_evidence_ids).issubset(evidence):
+                    raise ValueError("hypothesis revision references unknown evidence")
+                if any(
+                    hypothesis.parent_hypothesis_id not in evidence_by_id[evidence_id].hypothesis_ids
+                    for evidence_id in hypothesis.revision_evidence_ids
+                ):
+                    raise ValueError("hypothesis revision evidence must concern its predecessor")
             linked = hypothesis.supporting_evidence_ids + hypothesis.contradicting_evidence_ids
             if not set(linked).issubset(evidence):
                 raise ValueError("hypothesis references unknown evidence")
@@ -502,6 +640,22 @@ class ResearchSessionRecord(StrictRecord):
         for conclusion in self.conclusions:
             if not set(conclusion.evidence_ids).issubset(evidence):
                 raise ValueError("conclusion references unknown evidence")
+        if self.final_report is not None:
+            report = self.final_report
+            if report.original_hypothesis_id not in hypotheses:
+                raise ValueError("final report references an unknown original hypothesis")
+            if not set(report.hypothesis_revision_ids + [report.original_hypothesis_id]).issubset(
+                hypotheses
+            ):
+                raise ValueError("final report references unknown hypothesis revisions")
+            if not set(report.experiment_ids).issubset(experiments):
+                raise ValueError("final report references unknown experiments")
+            if not set(report.evidence_ids).issubset(evidence):
+                raise ValueError("final report references unknown evidence")
+            if not set(
+                report.supporting_evidence_ids + report.contradicting_evidence_ids
+            ).issubset(evidence):
+                raise ValueError("final report stance assessments reference unknown evidence")
         decision_by_id = {item.decision_id: item for item in self.decisions}
         action_by_id = {item.action_id: item for item in self.actions}
         for decision in self.decisions:
@@ -509,6 +663,11 @@ class ResearchSessionRecord(StrictRecord):
                 raise ValueError("decision research_session_id must match its session")
             if not set(decision.evidence_ids).issubset(evidence):
                 raise ValueError("decision references unknown evidence")
+            assessment_ids = [item.evidence_id for item in decision.evidence_assessments]
+            if len(assessment_ids) != len(set(assessment_ids)):
+                raise ValueError("decision evidence assessments must be unique")
+            if not set(assessment_ids).issubset(decision.evidence_ids):
+                raise ValueError("decision assessments must cite decision evidence")
             if decision.chosen_action_id is not None:
                 action = action_by_id.get(decision.chosen_action_id)
                 if action is None or action.decision_id != decision.decision_id:
@@ -565,7 +724,9 @@ __all__ = [
     "DatasetColumnDescription",
     "DatasetReference",
     "EvidenceRecord",
+    "EvidenceAssessment",
     "ExperimentRecord",
+    "FinalResearchReport",
     "HypothesisRecord",
     "ResearchActionRecord",
     "ResearchDecisionRecord",

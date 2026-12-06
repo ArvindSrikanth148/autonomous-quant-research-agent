@@ -28,6 +28,34 @@ ENV/
 .coverage.*
 htmlcov/
 tests/.pytest-*
+!tests/.pytest-phase3d-scientific-program/
+!tests/.pytest-phase3d-scientific-program/**
+!tests/.pytest-phase3d1-native-tools/
+!tests/.pytest-phase3d1-native-tools/**
+!tests/.pytest-phase3f0-groq/
+!tests/.pytest-phase3f0-groq/**
+!tests/.pytest-phase3f0-groq-continuation/
+!tests/.pytest-phase3f0-groq-continuation/**
+!tests/.pytest-phase3f0-groq-continuation-2026-12-04/
+!tests/.pytest-phase3f0-groq-continuation-2026-12-04/**
+!tests/.pytest-phase3f1-direct-design-continuation/
+!tests/.pytest-phase3f1-direct-design-continuation/**
+!tests/.pytest-phase3f2-offline-counterfactual/
+!tests/.pytest-phase3f2-offline-counterfactual/**
+!tests/.pytest-phase3f3-direct-generalization/
+!tests/.pytest-phase3f3-direct-generalization/**
+!tests/.pytest-phase3f4-independent-planning/
+!tests/.pytest-phase3f4-independent-planning/**
+!tests/.pytest-phase3f4-independent-planning-continuation/
+!tests/.pytest-phase3f4-independent-planning-continuation/**
+!tests/.pytest-phase3f4b-interface-simplification/
+!tests/.pytest-phase3f4b-interface-simplification/**
+!tests/.pytest-phase3f5-evidence-driven-reasoning/
+!tests/.pytest-phase3f5-evidence-driven-reasoning/**
+
+# TEMPORARY PUBLICATION EXCLUSIONS: remove after docs/tests are approved for publication.
+/docs/
+/tests/
 
 # Local databases, artifacts, logs, and generated audit outputs
 *.sqlite
@@ -39,6 +67,7 @@ artifacts/
 outputs/
 results/
 checkpoints/
+.local_runs/
 data/raw/
 data/processed/
 datasets/

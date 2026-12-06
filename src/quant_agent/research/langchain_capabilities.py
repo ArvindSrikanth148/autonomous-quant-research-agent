@@ -17,11 +17,13 @@ _TOOL_DESCRIPTION = (
 _WORD_PATTERN = re.compile(r"[a-z0-9]+")
 _STOP_WORDS = frozenset(
     "a an and are as at be by for from has have in into is it of on or that the their this to "
-    "use using with do not only test investigate determine whether what does can should positive "
+    "use using with do not only investigate determine whether what does can should positive "
     "negative relationship association predict predicts predicted prediction measure measuring "
     "calculate calculate evaluate based given data dataset synthetic research question".split()
 )
 _DEFAULT_RESULT_LIMIT = 4
+_DESCRIPTION_RESULT_LIMIT = 4
+_MIN_DESCRIPTION_SCORE = 4
 
 
 def _get_structured_tool_factory() -> Any:
@@ -45,14 +47,105 @@ def _capabilities_from_registry(registry: OperationRegistry) -> list[dict[str, A
                 "input_types": {
                     key: definition.input_types[key] for key in sorted(definition.input_types)
                 },
+            **({
+                "input_schemas": {
+                    key: definition.input_models[key].model_json_schema()
+                    for key in sorted(definition.input_models)
+                }
+            } if definition.input_models else {}),
                 "output_keys": sorted(definition.output_keys),
                 "output_types": {
                     key: definition.output_types[key] for key in sorted(definition.output_types)
+                },
+                "input_roles": {
+                    key: definition.input_roles[key] for key in sorted(definition.input_roles)
+                },
+                "output_roles": {
+                    key: definition.output_roles[key] for key in sorted(definition.output_roles)
                 },
                 "allow_dynamic_output_keys": definition.allow_dynamic_output_keys,
             }
         )
     return capabilities
+
+
+def _add_typed_compatibility(
+    discovered: list[dict[str, Any]], registry: OperationRegistry
+) -> list[dict[str, Any]]:
+    """Describe compatible discovered producers using only declared registry types."""
+    reachable: set[str] = set()
+    available: set[tuple[str, str | None]] = set()
+    pending = list(discovered)
+    while pending:
+        remaining: list[dict[str, Any]] = []
+        progressed = False
+        for capability in pending:
+            required = [
+                (capability["input_types"][name], capability["input_roles"].get(name))
+                for name in capability["required_inputs"]
+                if capability["input_types"].get(name) in {"dataframe", "series"}
+            ]
+            if not all(
+                any(
+                    produced_type == expected_type
+                    and (expected_role is None or produced_role == expected_role)
+                    for produced_type, produced_role in available
+                )
+                for expected_type, expected_role in required
+            ):
+                remaining.append(capability)
+                continue
+            reachable.add(capability["name"])
+            available.update(
+                (value_type, capability["output_roles"].get(output_name))
+                for output_name, value_type in capability["output_types"].items()
+                if value_type in {"dataframe", "series"}
+            )
+            progressed = True
+        if not progressed:
+            break
+        pending = remaining
+
+    producers_by_type: dict[str, list[dict[str, str]]] = {}
+    for producer in _capabilities_from_registry(registry):
+        for output_key, output_type in producer["output_types"].items():
+            if output_type in {"dataframe", "series", "mapping"}:
+                producers_by_type.setdefault(output_type, []).append(
+                    {"operation": producer["name"], "output_key": output_key}
+                )
+
+    discovered_names = {item["name"] for item in discovered}
+    enriched: list[dict[str, Any]] = []
+    for capability in discovered:
+        compatible: dict[str, list[dict[str, str]]] = {}
+        type_only_matches: dict[str, list[dict[str, str]]] = {}
+        for input_name, input_type in capability["input_types"].items():
+            if input_type not in {"dataframe", "series", "mapping"}:
+                continue
+            candidates = [
+                producer
+                for producer in producers_by_type.get(input_type, [])
+                if producer["operation"] in discovered_names
+                and producer["operation"] in reachable
+            ]
+            required_role = capability.get("input_roles", {}).get(input_name)
+            confirmed = [
+                producer for producer in candidates
+                if not required_role
+                or registry.get(producer["operation"]).output_roles.get(producer["output_key"])
+                == required_role
+            ]
+            compatible[input_name] = confirmed
+            if required_role:
+                type_only_matches[input_name] = [
+                    producer for producer in candidates if producer not in confirmed
+                ]
+        enriched.append({
+            **capability,
+            "compatible_producers": compatible,
+            "type_only_matches_not_semantically_verified": type_only_matches,
+        })
+    return enriched
 
 
 def _search_terms(value: str) -> set[str]:
@@ -138,23 +231,76 @@ def _search_capabilities(
         else ranked[:_DEFAULT_RESULT_LIMIT]
     )
     selected = [item[3] for item in selected_ranked]
-    supplied_types = {
-        value
-        for capability in selected
-        if not any(
-            capability["input_types"].get(name) in {"dataframe", "series"}
-            for name in capability["required_inputs"]
+    # Preserve a bounded number of strong description matches even when other
+    # lexical name matches would crowd them out. Intent terms can then surface
+    # capabilities without a hard-coded question-to-operation mapping.
+    description_ranked: list[tuple[int, str, dict[str, Any]]] = []
+    for capability in capabilities:
+        description_terms = _search_terms(capability["description"])
+        contract_text = " ".join(
+            [
+                *capability["required_inputs"],
+                *capability["optional_inputs"],
+                *capability["output_keys"],
+                *capability["input_types"].values(),
+                *capability["output_types"].values(),
+            ]
         )
-        for value in capability["output_types"].values()
+        contract_terms = _search_terms(contract_text.replace("_", " "))
+        description_score = (
+            2 * len(query_terms & description_terms)
+            + len(query_terms & contract_terms)
+        )
+        if description_score >= _MIN_DESCRIPTION_SCORE:
+            description_ranked.append(
+                (description_score, capability["name"], capability)
+            )
+    description_ranked.sort(key=lambda item: (-item[0], item[1]))
+    description_matches = description_ranked[:_DESCRIPTION_RESULT_LIMIT]
+    selected_ids = {item["name"] for item in selected}
+    selected.extend(
+        capability for _score, name, capability in description_matches
+        if name not in selected_ids
+    )
+    structured_types = {"dataframe", "series", "mapping"}
+    # Keep relevant source operations that can read explicit execution context, even when
+    # higher lexical matches are panel-only wrappers with no plan-level DataFrame producer.
+    structured_types = {"dataframe", "series"}
+    selected_ids = {item[2] for item in selected_ranked}
+    context_sources = [
+        item for item in ranked
+        if item[2] not in selected_ids
+        and all(
+            capability_type not in structured_types
+            for input_name in item[3]["required_inputs"]
+            for capability_type in [item[3]["input_types"].get(input_name)]
+        )
+    ]
+    selected.extend(item[3] for item in context_sources[:4])
+    def required_pairs(items: list[dict[str, Any]]) -> set[tuple[str, str | None]]:
+        return {
+            (capability["input_types"][name], capability["input_roles"].get(name))
+            for capability in items
+            for name in capability["required_inputs"]
+            if capability["input_types"].get(name) in structured_types
+        }
+
+    def output_pairs(capability: dict[str, Any]) -> set[tuple[str, str | None]]:
+        return {
+            (value_type, capability["output_roles"].get(output_name))
+            for output_name, value_type in capability["output_types"].items()
+            if value_type in structured_types
+        }
+
+    supplied_pairs = {
+        pair for capability in selected
+        if not required_pairs([capability])
+        for pair in output_pairs(capability)
     }
-    input_names_by_type: dict[str, set[str]] = {}
-    for capability in selected:
-        for input_name, input_type in capability["input_types"].items():
-            input_names_by_type.setdefault(input_type, set()).add(input_name)
-    needed_types = set(input_names_by_type) - supplied_types
+    needed_pairs = required_pairs(selected) - supplied_pairs
     # Include the strongest registered producer for each missing typed input. This keeps
     # discovery composable without returning the entire registry or mapping questions to workflows.
-    selected_ids = {item[2] for item in selected_ranked}
+    selected_ids = {item["name"] for item in selected}
     ranked_ids = {item[2] for item in ranked}
     remaining = [item for item in ranked if item[2] not in selected_ids]
     remaining.extend(
@@ -165,39 +311,54 @@ def _search_capabilities(
     named_candidates = [
         candidate for _name_score, _score, _name, candidate in remaining
         if any(
-            input_name in candidate["output_keys"]
-            and candidate["output_types"].get(input_name) == output_type
-            for output_type, input_names in input_names_by_type.items()
-            for input_name in input_names
+            candidate["output_types"].get(output_name) == expected_type
+            and (expected_role is None
+                 or candidate["output_roles"].get(output_name) == expected_role)
+            for output_name in candidate["output_keys"]
+            for expected_type, expected_role in needed_pairs
         )
     ]
     for candidate in named_candidates:
-        candidate_types = set(candidate["output_types"].values())
-        matched_types = candidate_types & needed_types
-        if matched_types:
+        candidate_pairs = output_pairs(candidate)
+        matched_pairs = {
+            needed for needed in needed_pairs
+            if any(
+                produced_type == needed[0]
+                and (needed[1] is None or produced_role == needed[1])
+                for produced_type, produced_role in candidate_pairs
+            )
+        }
+        if matched_pairs:
             selected.append(candidate)
-            needed_types -= matched_types
-        if not needed_types:
+            needed_pairs -= matched_pairs
+        if not needed_pairs:
             break
 
     # Keep only operations that can be composed from literal/configuration inputs and typed
     # outputs of another selected operation. This removes e.g. panel-only handlers when a plan
     # has no registered DataFrame producer, while retaining context-backed source operations.
     reachable: list[dict[str, Any]] = []
-    available_types: set[str] = set()
+    available_pairs: set[tuple[str, str | None]] = set()
     pending = list(selected)
     while pending:
         remaining: list[dict[str, Any]] = []
         progress = False
         for capability in pending:
             required_types = [
-                capability["input_types"][name]
+                (capability["input_types"][name], capability["input_roles"].get(name))
                 for name in capability["required_inputs"]
-                if capability["input_types"].get(name) in {"dataframe", "series"}
+                if capability["input_types"].get(name) in structured_types
             ]
-            if all(value_type in available_types for value_type in required_types):
+            if all(
+                any(
+                    produced_type == expected_type
+                    and (expected_role is None or produced_role == expected_role)
+                    for produced_type, produced_role in available_pairs
+                )
+                for expected_type, expected_role in required_types
+            ):
                 reachable.append(capability)
-                available_types.update(capability["output_types"].values())
+                available_pairs.update(output_pairs(capability))
                 progress = True
             else:
                 remaining.append(capability)
@@ -226,12 +387,12 @@ def create_research_capability_tool(registry: OperationRegistry, *, query: str =
             raise ValueError("query must be a non-empty string")
         capabilities = _capabilities_from_registry(registry)
         if query.strip() == "*":
-            return capabilities
+            return _add_typed_compatibility(capabilities, registry)
         search_query = query if base_query == "*" else base_query
         results = _search_capabilities(capabilities, search_query)
         if results:
-            return results
-        return capabilities if base_query == "*" else []
+            return _add_typed_compatibility(results, registry)
+        return _add_typed_compatibility(capabilities, registry) if base_query == "*" else []
 
     tool_factory = _get_structured_tool_factory()
     return tool_factory.from_function(

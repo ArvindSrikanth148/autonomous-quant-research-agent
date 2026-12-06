@@ -1,10 +1,12 @@
 """Generate validated experiment plans without executing or registering them."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import ValidationError
 
+from quant_agent.research.research_tracing import invoke_runnable
 from quant_agent.schemas.execution import ExperimentPlan
 
 
@@ -14,6 +16,10 @@ class PlanGenerationError(Exception):
 
 class PlanOutputError(PlanGenerationError):
     """The model returned missing, malformed, or invalid structured output."""
+
+    def __init__(self, message: str, *, raw_output: str | None = None) -> None:
+        super().__init__(message)
+        self.raw_output = raw_output[:8000] if raw_output is not None else None
 
 
 class PlanProviderError(PlanGenerationError):
@@ -59,6 +65,8 @@ class PlanGenerator:
         if not isinstance(system_instructions, str):
             raise TypeError("system_instructions must be a string")
         self._system_instructions = system_instructions.strip()
+        self._prompt_template: Any | None = None
+        self._last_prompt: dict[str, Any] | None = None
         system_prompt = _SYSTEM_PROMPT
         if self._system_instructions:
             system_prompt = f"{system_prompt}\n\n{self._system_instructions}"
@@ -85,6 +93,7 @@ class PlanGenerator:
                     ),
                 ]
             )
+            self._prompt_template = prompt
             self._runnable = prompt | structured_runnable
             self._includes_raw = True
             self._uses_named_prompt_inputs = True
@@ -95,7 +104,13 @@ class PlanGenerator:
         else:
             raise TypeError("model must be a chat model or structured runnable with invoke()")
 
-    def generate(self, *, objective: str, context: str) -> ExperimentPlan:
+    def generate(
+        self,
+        *,
+        objective: str,
+        context: str,
+        config: dict[str, Any] | None = None,
+    ) -> ExperimentPlan:
         """Generate and validate a plan; provider failures never trigger retries."""
         if not isinstance(objective, str) or not objective.strip():
             raise ValueError("objective must be a non-empty string")
@@ -107,40 +122,69 @@ class PlanGenerator:
             if self._uses_named_prompt_inputs
             else _build_runnable_prompt(objective, context, self._system_instructions)
         )
+        if self._uses_named_prompt_inputs:
+            prompt_messages = _format_prompt_messages(self._prompt_template, request)
+            self._last_prompt = {
+                "messages": [
+                    {"role": role, "content": content}
+                    for role, content in prompt_messages
+                ],
+                "character_count": sum(len(content) for _, content in prompt_messages),
+            }
+        else:
+            self._last_prompt = {
+                "runnable_input": request,
+                "character_count": len(request),
+            }
         try:
-            result = self._runnable.invoke(request)
+            result = invoke_runnable(self._runnable, request, config=config)
         except Exception as exc:
             if isinstance(exc, ValidationError) or _is_langchain_parse_error(exc):
                 raise PlanOutputError(
-                    "model output could not be parsed as an experiment plan"
+                    "model output could not be parsed as an experiment plan",
+                    raw_output=_raw_output(exc),
                 ) from exc
             raise PlanProviderError("plan generation provider invocation failed") from exc
 
         if self._includes_raw:
             if not isinstance(result, dict) or set(result) != {"raw", "parsed", "parsing_error"}:
-                raise PlanOutputError("structured model returned an invalid include_raw response")
+                raise PlanOutputError(
+                    "structured model returned an invalid include_raw response",
+                    raw_output=_raw_output(result),
+                )
             if result["parsing_error"] is not None:
                 cause = _cause(result["parsing_error"])
                 raise PlanOutputError(
-                    "model output could not be parsed as an experiment plan"
+                    "model output could not be parsed as an experiment plan",
+                    raw_output=_raw_output(result["raw"]),
                 ) from cause
             result = result["parsed"]
 
         if result is None:
-            raise PlanOutputError("model returned no parsed experiment plan")
+            raise PlanOutputError(
+                "model returned no parsed experiment plan", raw_output=_raw_output(result)
+            )
         if isinstance(result, ExperimentPlan):
             result = result.model_dump(mode="python")
         if not isinstance(result, dict):
             raise PlanOutputError(
                 f"structured model returned {type(result).__name__}; "
-                "expected ExperimentPlan or mapping"
+                "expected ExperimentPlan or mapping",
+                raw_output=_raw_output(result),
             )
         try:
             return ExperimentPlan.model_validate(result)
         except ValidationError as exc:
             raise PlanOutputError(
-                "structured model output failed ExperimentPlan validation"
+                "structured model output failed ExperimentPlan validation",
+                raw_output=_raw_output(result),
             ) from exc
+
+    @property
+    def last_prompt(self) -> dict[str, Any] | None:
+        """Return the latest rendered input for review and bounded trace capture."""
+        return json.loads(json.dumps(self._last_prompt, ensure_ascii=False, default=str)) \
+            if self._last_prompt is not None else None
 
 
 def _cause(error: Any) -> BaseException:
@@ -148,6 +192,36 @@ def _cause(error: Any) -> BaseException:
     if isinstance(error, BaseException):
         return error
     return ValueError(str(error))
+
+
+def _format_prompt_messages(
+    template: Any, inputs: dict[str, str]
+) -> list[tuple[str, str]]:
+    """Render LangChain templates and small test doubles for prompt observability."""
+    format_prompt = getattr(template, "format_prompt", None)
+    if callable(format_prompt):
+        prompt_value = format_prompt(**inputs)
+        return [
+            (message.type, str(message.content))
+            for message in prompt_value.to_messages()
+        ]
+    # Existing injectable test prompt doubles expose the literal message pairs and compose
+    # them in their runnable; support that surface without requiring a LangChain install.
+    messages = getattr(template, "messages", None)
+    if isinstance(messages, list) and all(
+        isinstance(item, tuple) and len(item) == 2 for item in messages
+    ):
+        return [(role, content.format(**inputs)) for role, content in messages]
+    raise TypeError("prompt template must provide format_prompt() for prompt capture")
+
+
+def _raw_output(value: Any) -> str:
+    """Capture a bounded JSON-safe representation of a rejected proposal."""
+    content = getattr(value, "content", value)
+    try:
+        return json.dumps(content, ensure_ascii=False, default=str, allow_nan=False)[:8000]
+    except (TypeError, ValueError):
+        return str(content)[:8000]
 
 
 def _chat_prompt_template_type() -> Any:

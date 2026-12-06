@@ -21,8 +21,21 @@ class OperationStep(BaseModel):
 
     step_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
     operation: str = Field(min_length=3, max_length=120)
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    depends_on: list[str] = Field(default_factory=list, max_length=100)
+    inputs: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            'Operation inputs. A prior step output must use an object exactly like '
+            '{"$ref": "step_id.output_key"}; the referenced step must appear in depends_on.'
+        ),
+    )
+    depends_on: list[str] = Field(
+        default_factory=list,
+        max_length=100,
+        description=(
+            "IDs of the steps referenced by this step's inputs. Use step_id only, "
+            "never operation names or output keys."
+        ),
+    )
     condition: dict[str, Any] | None = Field(
         default=None,
         description="Optional safe predicate: {ref, operator, value}; no executable code.",
@@ -49,11 +62,24 @@ class ExperimentPlan(BaseModel):
     research_question: str = Field(min_length=10, max_length=2000)
     dataset_id: str = Field(min_length=2, max_length=120)
     steps: list[OperationStep] = Field(min_length=1, max_length=100)
-    output_steps: list[str] = Field(default_factory=list, max_length=100)
+    output_steps: list[str] = Field(
+        default_factory=list,
+        max_length=100,
+        description="Step IDs whose complete results should be returned; step IDs only.",
+    )
     required_capabilities: list[str] = Field(
         default_factory=list,
         max_length=100,
         description="Exact namespaced operation IDs the requested workflow requires.",
+    )
+    repeat_justification: str | None = Field(
+        default=None,
+        min_length=40,
+        max_length=2000,
+        description=(
+            "Evidence-linked reason for repeating an equivalent prior workflow; required by "
+            "the adaptive lifecycle when an equivalent plan has already run."
+        ),
     )
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -113,6 +139,16 @@ class ExperimentPlan(BaseModel):
                 if not isinstance(condition_ref, str) or not condition_ref.strip():
                     raise ValueError("condition ref must be a non-empty string")
                 references.append(condition_ref)
+            # A declared output reference uniquely determines its DAG edge. Canonicalize
+            # omitted edges here, then run the same unknown/self/cycle checks below.
+            inferred_dependencies = {
+                ref.split(".", 1)[0]
+                for ref in references
+                if "." in ref and ref.split(".", 1)[0] in known
+            }
+            step.depends_on = list(
+                dict.fromkeys([*step.depends_on, *sorted(inferred_dependencies)])
+            )
             for ref in references:
                 ref_step = ref.split(".", 1)[0]
                 if ref_step not in known:

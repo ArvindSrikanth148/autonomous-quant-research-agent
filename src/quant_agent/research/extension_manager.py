@@ -19,6 +19,9 @@ from typing import Any, Callable, Mapping, Protocol
 
 import pandas as pd
 
+from quant_agent.research.operation_contracts import (
+    LineageMode, LineagePolicy, LineageContract, OutputLineageRule, PortContract,
+)
 from quant_agent.research.operation_registry import OperationDefinition, OperationRegistry
 
 
@@ -141,6 +144,44 @@ class OperationExtensionManager:
             optional_inputs=optional,
             description=candidate.description,
             output_keys=output_keys,
+            stable_output_keys=output_keys,
+            input_types={
+                name: port_type for name, schema in props.items()
+                if (port_type := _operation_port_type(schema)) is not None
+            },
+            output_types={
+                name: port_type for name, schema in candidate.output_schema.get("properties", {}).items()
+                if (port_type := _operation_port_type(schema)) is not None
+            },
+            input_roles={
+                name: "numeric_series" for name, schema in props.items()
+                if schema.get("x-python-type") == "series"
+            },
+            output_roles={
+                name: "numeric_series" for name, schema in candidate.output_schema.get("properties", {}).items()
+                if schema.get("x-python-type") == "series"
+            },
+            input_contracts={
+                name: PortContract(
+                    "series", "numeric_series",
+                    accepted_semantic_roles=(
+                        "predictive_signal", "portfolio_returns", "turnover_series",
+                        "transaction_cost_series", "daily_ic",
+                    ),
+                )
+                for name, schema in props.items() if schema.get("x-python-type") == "series"
+            },
+            output_contracts={
+                name: PortContract("series", "numeric_series")
+                for name, schema in candidate.output_schema.get("properties", {}).items()
+                if schema.get("x-python-type") == "series"
+            },
+            lineage_policy=LineagePolicy(outputs={
+                candidate.implementation["output"]: OutputLineageRule(
+                    LineageMode.PRESERVE, input_name=candidate.implementation["input"],
+                    semantic_role="numeric_series",
+                ),
+            }),
         ))
         del self._staging[name]
         del self._reports[name]
@@ -289,6 +330,19 @@ def _candidate_worker_payload(candidate: OperationCandidate) -> dict[str, Any]:
             for case in candidate.test_cases
         ],
     }
+
+
+def _operation_port_type(schema: Mapping[str, Any]) -> str | None:
+    """Project supported extension schema types without guessing array structure."""
+    python_type = schema.get("x-python-type")
+    if python_type in {"dataframe", "series"}:
+        return python_type
+    schema_type = schema.get("type")
+    if schema_type == "object":
+        return "mapping"
+    if schema_type in {"string", "number", "integer", "boolean"}:
+        return "scalar"
+    return None
 
 
 def _json_scalar(value: Any) -> Any:

@@ -39,6 +39,7 @@ class UnaryOperator(str, Enum):
     ABSOLUTE = "absolute"
     RANK = "rank"
     ZSCORE = "zscore"
+    LOG = "log"
 
 
 class BinaryOperator(str, Enum):
