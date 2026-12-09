@@ -15,7 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from quant_agent.schemas.execution import ExperimentPlan
-from quant_agent.schemas.research_knowledge import ResearchKnowledgeState
+from quant_agent.schemas.research_knowledge import ResearchKnowledgeState, metric_value_at_path
 from quant_agent.schemas.scientific_artifacts import ScientificArtifactMetadata
 
 RecordId = str
@@ -296,6 +296,33 @@ class EvidenceAssessment(StrictRecord):
     rationale: str = Field(min_length=10, max_length=2000)
 
 
+class ScientificInterpretationRecord(StrictRecord):
+    """Accepted evidence interpretation persisted independently of strategy decisions."""
+
+    interpretation_id: RecordId = Field(pattern=ID_PATTERN.pattern)
+    experiment_id: RecordId = Field(pattern=ID_PATTERN.pattern)
+    graph_iteration: int = Field(ge=0)
+    evidence_ids: list[RecordId] = Field(min_length=1, max_length=1000)
+    hypothesis_assessments: list[dict[str, Any]] = Field(default_factory=list, max_length=500)
+    findings: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
+    uncertainties: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
+    limitations: list[str] = Field(default_factory=list, max_length=1000)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    accepted_at: datetime
+
+    @field_validator("accepted_at")
+    @classmethod
+    def interpretation_timestamp_is_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("interpretation timestamp must be timezone-aware")
+        return value
+
+    @field_validator("provenance")
+    @classmethod
+    def interpretation_provenance_is_json(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_json(value, "interpretation provenance")
+
+
 class ResearchDecisionRecord(StrictRecord):
     """Model-proposed interpretation and the application's explicit acceptance status."""
 
@@ -453,6 +480,7 @@ class ResearchSessionRecord(StrictRecord):
     research_knowledge: ResearchKnowledgeState = Field(default_factory=ResearchKnowledgeState)
     final_report: FinalResearchReport | None = None
     decisions: list[ResearchDecisionRecord] = Field(default_factory=list, max_length=5000)
+    scientific_interpretations: list[ScientificInterpretationRecord] = Field(default_factory=list, max_length=5000)
     actions: list[ResearchActionRecord] = Field(default_factory=list, max_length=5000)
     execution_resolutions: list[UncertainExecutionResolution] = Field(
         default_factory=list, max_length=1000
@@ -489,6 +517,7 @@ class ResearchSessionRecord(StrictRecord):
             (self.conclusions, "conclusion_id"),
             (self.decisions, "decision_id"),
             (self.actions, "action_id"),
+            (self.scientific_interpretations, "interpretation_id"),
         ):
             ids = [getattr(item, label) for item in collection]
             if len(ids) != len(set(ids)):
@@ -550,15 +579,31 @@ class ResearchSessionRecord(StrictRecord):
                 raise ValueError("research knowledge candidate references unknown evidence")
         for finding in self.research_knowledge.findings:
             for metric_name, metric_value in finding.metrics.items():
-                if not any(metric_name in evidence_by_id[item].metrics
-                           and evidence_by_id[item].metrics[metric_name] == metric_value
-                           for item in finding.evidence_ids):
+                if not any(
+                    metric_value_at_path(evidence_by_id[item].metrics, metric_name) == metric_value
+                    for item in finding.evidence_ids
+                ):
                     raise ValueError("research knowledge finding metric is not present in cited evidence")
         for item in self.evidence:
             if item.originating_experiment_id not in experiments:
                 raise ValueError("evidence references an unknown originating experiment")
             if not set(item.hypothesis_ids).issubset(hypotheses):
                 raise ValueError("evidence references an unknown hypothesis")
+        for item in self.scientific_interpretations:
+            if item.experiment_id not in experiments:
+                raise ValueError("scientific interpretation references an unknown experiment")
+            if not set(item.evidence_ids).issubset(evidence):
+                raise ValueError("scientific interpretation references unknown evidence")
+            experiment = next(record for record in self.experiments if record.experiment_id == item.experiment_id)
+            if not set(item.evidence_ids).issubset(experiment.evidence_ids):
+                raise ValueError("scientific interpretation evidence must belong to its experiment")
+            if any(record_id not in hypotheses for record_id in [
+                entry.get("hypothesis_id") for entry in item.hypothesis_assessments
+            ]):
+                raise ValueError("scientific interpretation references an unknown hypothesis")
+            for finding in item.findings:
+                if not set(finding.get("evidence_ids", [])).issubset(item.evidence_ids):
+                    raise ValueError("interpretation finding references evidence outside its interpretation")
         for hypothesis in self.hypotheses:
             if hypothesis.parent_hypothesis_id is not None:
                 parent = next(

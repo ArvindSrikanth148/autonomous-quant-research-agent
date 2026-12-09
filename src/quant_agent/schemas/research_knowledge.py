@@ -21,6 +21,19 @@ def _validate_json(value: Any, label: str) -> Any:
     return value
 
 
+def metric_value_at_path(metrics: Any, path: str) -> Any:
+    """Resolve a dotted metric path against persisted nested result mappings."""
+    current = metrics
+    for part in path.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
+            current = current[int(part)]
+        else:
+            return None
+    return current
+
+
 Assessment = Literal[
     "untested", "provisionally_supported", "mixed", "provisionally_contradicted", "inconclusive"
 ]
@@ -91,6 +104,7 @@ class BlockedExperimentProposal(StrictRecord):
     missing_prerequisites: list[str] = Field(default_factory=list, max_length=200)
     constraints: list[str] = Field(default_factory=list, max_length=200)
     retry_conditions: list[str] = Field(default_factory=list, max_length=200)
+    planning_trace: dict[str, Any] = Field(default_factory=dict)
 
 
 class CandidateFollowUpExperiment(StrictRecord):

@@ -5,6 +5,7 @@ from typing import Any
 
 from quant_agent.schemas.research_knowledge import (
     HypothesisAssessmentRevision, ResearchKnowledgeState, ResearchKnowledgeUpdate,
+    metric_value_at_path,
 )
 
 
@@ -88,8 +89,7 @@ def apply_research_knowledge_update(
         cited = evidence(finding.evidence_ids, "finding")
         for metric_name, metric_value in finding.metrics.items():
             if not any(
-                metric_name in _get(item, "metrics", {})
-                and _get(item, "metrics", {}).get(metric_name) == metric_value
+                metric_value_at_path(_get(item, "metrics", {}), metric_name) == metric_value
                 for item in cited
             ):
                 raise ResearchKnowledgeError(

@@ -39,6 +39,7 @@ from quant_agent.schemas.research_records import (
     ResearchDecisionRecord,
     ResearchSessionRecord,
     UncertainExecutionResolution,
+    metric_value_at_path,
 )
 from quant_agent.schemas.scientific_artifacts import ScientificArtifactMetadata
 
@@ -792,6 +793,46 @@ class ResearchLifecycle:
         updated = self._replace(current, decisions=[*current.decisions, decision])
         return self._commit(current, updated, "decision_proposed")
 
+    def record_scientific_interpretation(self, session_id: str, interpretation: Any) -> ResearchSessionRecord:
+        """Append an accepted interpretation before the strategist is invoked."""
+        from quant_agent.schemas.research_records import ScientificInterpretationRecord
+
+        current = self.get(session_id)
+        if current.lifecycle_status != "active":
+            raise ResearchLifecycleError("scientific interpretation requires an active session")
+        try:
+            record = (
+                interpretation
+                if isinstance(interpretation, ScientificInterpretationRecord)
+                else ScientificInterpretationRecord.model_validate(interpretation)
+            )
+        except (ValueError, TypeError) as exc:
+            raise ResearchLifecycleError(f"invalid scientific interpretation: {exc}") from exc
+        if record.experiment_id not in {item.experiment_id for item in current.experiments}:
+            raise ResearchLifecycleError("scientific interpretation references an unknown experiment")
+        experiment = next(item for item in current.experiments if item.experiment_id == record.experiment_id)
+        if not set(record.evidence_ids).issubset(set(experiment.evidence_ids)):
+            raise ResearchLifecycleError("scientific interpretation cites evidence outside its experiment")
+        evidence_by_id = {item.evidence_id: item for item in current.evidence}
+        for finding in record.findings:
+            cited_ids = finding.get("evidence_ids", [])
+            cited = [evidence_by_id[item] for item in cited_ids]
+            if any(
+                not any(metric_value_at_path(source.metrics, metric) == value for source in cited)
+                for metric, value in finding.get("metrics", {}).items()
+            ):
+                raise ResearchLifecycleError("interpretation finding metric is absent from cited evidence")
+        existing = next(
+            (item for item in current.scientific_interpretations if item.interpretation_id == record.interpretation_id),
+            None,
+        )
+        if existing is not None:
+            if existing.model_dump(mode="json") != record.model_dump(mode="json"):
+                raise ResearchLifecycleError("interpretation identity is already bound to different content")
+            return current
+        updated = self._replace(current, scientific_interpretations=[*current.scientific_interpretations, record])
+        return self._commit(current, updated, "scientific_interpretation_persisted")
+
     def accept_decision_action(
         self,
         session_id: str,
@@ -1018,6 +1059,18 @@ class ResearchLifecycle:
             raise ResearchLifecycleError("only an active session can be completed")
         updated = self._replace(current, lifecycle_status="completed", stopping_reason=reason)
         return self._commit(current, updated, "session_completed")
+
+    def fail(self, session_id: str, reason: str) -> ResearchSessionRecord:
+        """Close a failed session even when no scientific hypothesis exists yet."""
+        if not reason.strip():
+            raise ValueError("failure reason must be non-empty")
+        current = self.get(session_id)
+        if current.lifecycle_status == "failed":
+            return current
+        if current.lifecycle_status != "active":
+            raise ResearchLifecycleError("only an active session can be failed")
+        updated = self._replace(current, lifecycle_status="failed", stopping_reason=reason[:2000])
+        return self._commit(current, updated, "session_failed")
 
     def update_notes(
         self,
@@ -1441,6 +1494,28 @@ class ResearchLifecycle:
         steps = {step.step_id: step for step in experiment.plan.steps}
         dataset_fingerprint = _frame_fingerprint(context.dataset)
 
+        def observation_scope(step: Any, seen: set[str] | None = None) -> tuple[str, str | None, str | None]:
+            seen = set() if seen is None else seen
+            if step.step_id in seen:
+                return "any", None, None
+            seen.add(step.step_id)
+            for value in step.inputs.values():
+                if not isinstance(value, Mapping) or not isinstance(value.get("$ref"), str):
+                    continue
+                producer_id, output = value["$ref"].split(".", 1)
+                producer = steps.get(producer_id)
+                if producer is None:
+                    continue
+                if producer.operation == "validation.temporal_split" and output in {"discovery", "validation"}:
+                    split = pd.Timestamp(producer.inputs["split_date"])
+                    dates = pd.to_datetime(context.dataset[context.timestamp_column], errors="coerce").dropna()
+                    selected = dates[dates < split] if output == "discovery" else dates[dates >= split]
+                    return (output, selected.min().isoformat(), selected.max().isoformat()) if not selected.empty else (output, None, None)
+                result = observation_scope(producer, seen)
+                if result[0] != "any":
+                    return result
+            return "any", None, None
+
         def signal_identity_for(step: Any) -> str | None:
             signal_ref = step.inputs.get("signal")
             producer = None
@@ -1475,7 +1550,15 @@ class ResearchLifecycle:
                 return None
             structural = "series" if isinstance(value, pd.Series) else "dataframe"
             row_domain = _artifact_row_domain(value, context)
-            partition = "discovery" if output_role == "discovery" else "validation" if output_role == "validation" else "any"
+            partition, observation_start, observation_end = observation_scope(step)
+            if step.operation == "validation.temporal_split":
+                partition = "discovery" if output_role == "discovery" else "validation" if output_role == "validation" else "any"
+                scope_step = step
+                split = pd.Timestamp(scope_step.inputs["split_date"])
+                dates = pd.to_datetime(context.dataset[context.timestamp_column], errors="coerce").dropna()
+                selected = dates[dates < split] if partition == "discovery" else dates[dates >= split]
+                observation_start = selected.min().isoformat() if not selected.empty else None
+                observation_end = selected.max().isoformat() if not selected.empty else None
             return ScientificArtifactMetadata(
                 structural_type=structural, semantic_role=role,
                 producing_experiment_id=experiment.experiment_id,
@@ -1489,6 +1572,8 @@ class ResearchLifecycle:
                                     if context.dataset.attrs.get("prediction_horizon") is not None else None),
                 timestamp_column=context.timestamp_column, entity_column=context.entity_column,
                 partition_provenance=partition,
+                observation_start=observation_start,
+                observation_end=observation_end,
                 evaluation_scope=output_role if partition != "any" else "full_panel",
                 availability_assumption=("dataset-declared; source point-in-time availability not independently verified"
                     if context.dataset.attrs.get("prediction_timing") or context.dataset.attrs.get("prediction_horizon") else None),
