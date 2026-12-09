@@ -27,6 +27,29 @@ from quant_agent.schemas.execution import ExperimentPlan
 from quant_agent.schemas.research_records import ResearchSessionRecord
 
 
+def _compact_model_port(port: Any) -> dict[str, Any]:
+    """Omit only unset/default contract fields from the model-facing capability packet."""
+    value = port.model_dump(mode="json")
+    compact: dict[str, Any] = {
+        "structural_type": value["structural_type"],
+        "semantic_role": value["semantic_role"],
+        "row_alignment": value["row_alignment"],
+    }
+    defaults = {
+        "accepted_semantic_roles": [],
+        "same_dataset": False,
+        "requires_target_identity": False,
+        "requires_prediction_horizon": False,
+        "partition_provenance": "any",
+        "prediction_horizon": None,
+        "availability_assumption": None,
+    }
+    for key, default in defaults.items():
+        if value[key] != default:
+            compact[key] = value[key]
+    return compact
+
+
 @dataclass(frozen=True)
 class PreparedResearchPlan:
     """A plan plus consistency digests captured against the compose-time inputs."""
@@ -67,14 +90,23 @@ class ResearchRequestService:
             raise TypeError("lifecycle must be a ResearchLifecycle")
         self._lifecycle = lifecycle
         self._model = model
-        self._scientific_reasoner = scientific_reasoner if scientific_reasoner is not None else model
+        self._scientific_reasoner = (
+            scientific_reasoner if scientific_reasoner is not None else model
+        )
         self._method_composer = method_composer if method_composer is not None else model
         self._ambiguity_resolver = ambiguity_resolver if ambiguity_resolver is not None else model
         self._decomposed_template_registry = decomposed_template_registry
         self._max_tool_calls = max_tool_calls
         self._max_repair_attempts = max_repair_attempts
-        if planning_mode not in {"direct_dag", "intent_compiler", "research_design", "decomposed_research_design"}:
-            raise ValueError("planning_mode must be 'direct_dag', 'intent_compiler', 'research_design', or 'decomposed_research_design'")
+        if planning_mode not in {
+            "direct_dag",
+            "intent_compiler",
+            "research_design",
+            "decomposed_research_design",
+        }:
+            raise ValueError(
+                "planning_mode must be 'direct_dag', 'intent_compiler', 'research_design', or 'decomposed_research_design'"
+            )
         if max_source_clarifications not in {0, 1}:
             raise ValueError("max_source_clarifications is currently bounded to 0 or 1")
         self._planning_mode = planning_mode
@@ -84,8 +116,14 @@ class ResearchRequestService:
         self._max_intent_duration_seconds = max_intent_duration_seconds
         self._max_intent_structured_repairs = max_intent_structured_repairs
         self._max_source_clarifications = max_source_clarifications
-        if min(max_research_design_context_chars, max_research_design_memory_chars,
-               max_research_design_prompt_bytes) <= 0:
+        if (
+            min(
+                max_research_design_context_chars,
+                max_research_design_memory_chars,
+                max_research_design_prompt_bytes,
+            )
+            <= 0
+        ):
             raise ValueError("research-design context and prompt budgets must be positive")
         self._max_research_design_context_chars = max_research_design_context_chars
         self._max_research_design_memory_chars = max_research_design_memory_chars
@@ -95,6 +133,11 @@ class ResearchRequestService:
     def lifecycle(self) -> ResearchLifecycle:
         """Expose the execution boundary for graph nodes; never expose executor dispatch."""
         return self._lifecycle
+
+    @property
+    def planning_mode(self) -> str:
+        """Return the configured planner mode for narrowly scoped workflow integration."""
+        return self._planning_mode
 
     def prepare_plan(
         self,
@@ -144,15 +187,19 @@ class ResearchRequestService:
             planning_trace = getattr(composer, "planning_trace", {})
         elif self._planning_mode == "intent_compiler":
             from quant_agent.research.intent_compiler import (
-                CompilationStatus, CompilerContext, compile_research_intent,
+                CompilationStatus,
+                CompilerContext,
+                compile_research_intent,
             )
             from quant_agent.research.intent_planner import (
-                IntentPlanningError, ToolAssistedIntentPlanner,
+                IntentPlanningError,
+                ToolAssistedIntentPlanner,
             )
 
             session_evidence_ids = {item.evidence_id for item in session.evidence}
             planner = ToolAssistedIntentPlanner(
-                self._model, max_tool_calls=self._max_intent_tool_calls,
+                self._model,
+                max_tool_calls=self._max_intent_tool_calls,
                 max_model_invocations=self._max_intent_model_invocations,
                 max_tool_response_bytes=self._max_intent_tool_response_bytes,
                 max_duration_seconds=self._max_intent_duration_seconds,
@@ -161,17 +208,25 @@ class ResearchRequestService:
             try:
                 result = planner.plan(
                     objective=objective,
-                    context=(context + "\n\nPersisted research knowledge (validated session state):\n"
-                             + json.dumps(session.research_knowledge.model_dump(mode="json"),
-                                          ensure_ascii=False, sort_keys=True)),
+                    context=(
+                        context
+                        + "\n\nPersisted research knowledge (validated session state):\n"
+                        + json.dumps(
+                            session.research_knowledge.model_dump(mode="json"),
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        )
+                    ),
                     registry=registry,
-                    execution_context=snapshot, prior_evidence_ids=sorted(session_evidence_ids),
+                    execution_context=snapshot,
+                    prior_evidence_ids=sorted(session_evidence_ids),
                 )
             except IntentPlanningError as exc:
                 self._persist_blocked_proposal(session_id, objective, str(exc), exc.planning_trace)
                 raise
             outcome_requires_stop = result.outcome is not None and result.outcome.status not in {
-                "READY", "NEEDS_CLARIFICATION"
+                "READY",
+                "NEEDS_CLARIFICATION",
             }
             if outcome_requires_stop:
                 error = IntentPlanningError(
@@ -181,28 +236,39 @@ class ResearchRequestService:
                 raise error
             compiler_context = CompilerContext.from_execution_context(snapshot)
             intent = result.intent
-            compilation = result.compilation or compile_research_intent(intent, registry, compiler_context)
+            compilation = result.compilation or compile_research_intent(
+                intent, registry, compiler_context
+            )
             clarification_attempts: list[dict[str, Any]] = []
             source_ambiguity_codes = {
-                "AMBIGUOUS_SOURCE", "AMBIGUOUS_SOURCE_PORT", "AMBIGUOUS_POTENTIAL_SOURCES",
+                "AMBIGUOUS_SOURCE",
+                "AMBIGUOUS_SOURCE_PORT",
+                "AMBIGUOUS_POTENTIAL_SOURCES",
             }
-            if (self._max_source_clarifications > 0
-                    and compilation.status is CompilationStatus.NEEDS_CLARIFICATION
-                    and len(compilation.ambiguities) == 1
-                    and compilation.ambiguities[0].code in source_ambiguity_codes):
+            if (
+                self._max_source_clarifications > 0
+                and compilation.status is CompilationStatus.NEEDS_CLARIFICATION
+                and len(compilation.ambiguities) == 1
+                and compilation.ambiguities[0].code in source_ambiguity_codes
+            ):
                 diagnostic = compilation.ambiguities[0].model_dump()
                 candidates = list(diagnostic.get("candidate_sources", []))
                 before = intent.model_dump(mode="json")
                 intent = planner.clarify_source(
-                    intent=intent, diagnostic=diagnostic, candidates=candidates,
+                    intent=intent,
+                    diagnostic=diagnostic,
+                    candidates=candidates,
                     trace=result.trace,
                 )
                 compilation = compile_research_intent(intent, registry, compiler_context)
-                clarification_attempts.append({
-                    "diagnostic": diagnostic, "intent_before": before,
-                    "intent_after": intent.model_dump(mode="json"),
-                    "retry_status": compilation.status.value,
-                })
+                clarification_attempts.append(
+                    {
+                        "diagnostic": diagnostic,
+                        "intent_before": before,
+                        "intent_after": intent.model_dump(mode="json"),
+                        "retry_status": compilation.status.value,
+                    }
+                )
             planning_trace = {
                 **result.trace,
                 "planning_mode": "intent_compiler",
@@ -213,28 +279,38 @@ class ResearchRequestService:
             }
             if compilation.status is not CompilationStatus.COMPILABLE or compilation.plan is None:
                 error = IntentPlanningError(
-                    f"intent compilation ended with {compilation.status.value}", trace=planning_trace
+                    f"intent compilation ended with {compilation.status.value}",
+                    trace=planning_trace,
                 )
                 self._persist_blocked_proposal(session_id, objective, str(error), planning_trace)
                 raise error
             plan = compilation.plan
         elif self._planning_mode == "decomposed_research_design":
-            from quant_agent.research.decomposed_scientific_planner import DecomposedScientificPlanner
+            from quant_agent.research.decomposed_scientific_planner import (
+                DecomposedScientificPlanner,
+            )
             from quant_agent.research.research_memory import render_research_memory
             from quant_agent.research.scientific_templates import ScientificTemplateRegistry
             from quant_agent.schemas.scientific_artifacts import ScientificGraphBinding
-            from quant_agent.research.research_lifecycle import _artifact_row_domain, _frame_fingerprint
+            from quant_agent.research.research_lifecycle import (
+                _artifact_row_domain,
+                _frame_fingerprint,
+            )
 
             if len(context) > self._max_research_design_context_chars:
-                raise ResearchLifecycleError("decomposed planning user context exceeds the configured character budget")
+                raise ResearchLifecycleError(
+                    "decomposed planning user context exceeds the configured character budget"
+                )
             template_catalog = self._decomposed_template_registry or ScientificTemplateRegistry()
             artifact_candidates = self._lifecycle.discover_scientific_artifacts(
                 session_id, dataset_id=snapshot.dataset_id
             )
             packet = render_research_memory(
-                session.research_knowledge, objective,
+                session.research_knowledge,
+                objective,
                 max_chars=self._max_research_design_memory_chars,
-                experiments=session.experiments, evidence=session.evidence,
+                experiments=session.experiments,
+                evidence=session.evidence,
                 artifacts=artifact_candidates,
             )
             candidate_by_id = {item["reference"].artifact_id: item for item in artifact_candidates}
@@ -249,48 +325,92 @@ class ResearchRequestService:
                 if metadata.dataset_id != snapshot.dataset_id:
                     status = "incompatible_dataset"
                 binding = ScientificGraphBinding(
-                    reference=f"@artifact:{alias}", structural_type=metadata.structural_type,
-                    semantic_role=metadata.semantic_role, dataset_id=metadata.dataset_id,
+                    reference=f"@artifact:{alias}",
+                    structural_type=metadata.structural_type,
+                    semantic_role=metadata.semantic_role,
+                    dataset_id=metadata.dataset_id,
                     dataset_fingerprint=metadata.dataset_fingerprint,
                     alignment_key=metadata.row_domain_identity,
-                    row_alignment="exact" if metadata.semantic_role == "predictive_signal" else "dataset",
-                    target_identity=metadata.target_identity, prediction_horizon=metadata.prediction_horizon,
+                    row_alignment="exact"
+                    if metadata.semantic_role == "predictive_signal"
+                    else "dataset",
+                    target_identity=metadata.target_identity,
+                    prediction_horizon=metadata.prediction_horizon,
                     partition_provenance=metadata.partition_provenance,
+                    observation_start=metadata.observation_start,
+                    observation_end=metadata.observation_end,
                     signal_identity=metadata.signal_identity,
                     availability_assumption=metadata.availability_assumption,
                 )
-                artifact_bindings[alias] = {"resource_name": resource_name, "binding": binding,
-                    "descriptor": descriptor, "metadata": metadata, "status": status}
-                artifact_descriptions.append({"reference": f"@artifact:{alias}",
-                    "logical_name": descriptor.logical_name, "semantic_role": metadata.semantic_role,
-                    "structural_type": metadata.structural_type, "columns": list(descriptor.columns),
-                    "target_identity": metadata.target_identity, "prediction_horizon": metadata.prediction_horizon,
-                    "availability_status": status})
+                artifact_bindings[alias] = {
+                    "resource_name": resource_name,
+                    "binding": binding,
+                    "descriptor": descriptor,
+                    "metadata": metadata,
+                    "status": status,
+                }
+                artifact_descriptions.append(
+                    {
+                        "reference": f"@artifact:{alias}",
+                        "logical_name": descriptor.logical_name,
+                        "semantic_role": metadata.semantic_role,
+                        "structural_type": metadata.structural_type,
+                        "columns": list(descriptor.columns),
+                        "target_identity": metadata.target_identity,
+                        "prediction_horizon": metadata.prediction_horizon,
+                        "availability_status": status,
+                    }
+                )
                 if status == "available":
                     artifact_context_resources[resource_name] = item["payload"]
+            source_snapshot = snapshot
             snapshot = _execution_context_with_resources(snapshot, artifact_context_resources)
             planner = DecomposedScientificPlanner(
-                self._scientific_reasoner, self._method_composer, self._ambiguity_resolver,
+                self._scientific_reasoner,
+                self._method_composer,
+                self._ambiguity_resolver,
                 template_registry=template_catalog,
                 max_expanded_steps=max(1, int((config or {}).get("max_expanded_steps", 30))),
                 max_methods=max(1, int((config or {}).get("max_scientific_methods", 12))),
             )
             try:
                 result = planner.plan(
-                    objective=objective, research_question=objective,
-                    context=context, dataset=snapshot.dataset, dataset_id=snapshot.dataset_id,
-                    feature_columns=snapshot.feature_columns, target_column=snapshot.target_column,
-                    timestamp_column=snapshot.timestamp_column, entity_column=snapshot.entity_column,
-                    registry=registry, artifact_descriptions=artifact_descriptions,
-                    artifact_bindings=artifact_bindings, memory_text=packet.text,
+                    objective=objective,
+                    research_question=objective,
+                    context=context,
+                    dataset=snapshot.dataset,
+                    dataset_id=snapshot.dataset_id,
+                    feature_columns=snapshot.feature_columns,
+                    target_column=snapshot.target_column,
+                    timestamp_column=snapshot.timestamp_column,
+                    entity_column=snapshot.entity_column,
+                    registry=registry,
+                    artifact_descriptions=artifact_descriptions,
+                    artifact_bindings=artifact_bindings,
+                    memory_text=packet.text,
                     memory_reference_ids=set(packet.references),
-                    computational_budget={"remaining_experiments": session.remaining_execution_budget},
-                    compile_kwargs={"dataset_fingerprint": _frame_fingerprint(snapshot.dataset),
-                        "prediction_horizon": (str(snapshot.dataset.attrs.get("prediction_horizon"))
-                            if snapshot.dataset.attrs.get("prediction_horizon") is not None else None),
-                        "dataset_row_domain_identity": _artifact_row_domain(snapshot.dataset, snapshot)},
-                    config=child_trace_config(config, run_name="decomposed_research_design", metadata={
-                        "planning_mode": "decomposed_research_design", "research_session_id": session_id}),
+                    computational_budget={
+                        "remaining_experiments": session.remaining_execution_budget
+                    },
+                    compile_kwargs={
+                        "dataset_fingerprint": _frame_fingerprint(snapshot.dataset),
+                        "prediction_horizon": (
+                            str(snapshot.dataset.attrs.get("prediction_horizon"))
+                            if snapshot.dataset.attrs.get("prediction_horizon") is not None
+                            else None
+                        ),
+                        "dataset_row_domain_identity": _artifact_row_domain(
+                            snapshot.dataset, snapshot
+                        ),
+                    },
+                    config=child_trace_config(
+                        config,
+                        run_name="decomposed_research_design",
+                        metadata={
+                            "planning_mode": "decomposed_research_design",
+                            "research_session_id": session_id,
+                        },
+                    ),
                 )
                 plan, planning_trace = result.compilation.plan, result.trace
                 planning_trace["memory_reference_map"] = packet.references
@@ -299,26 +419,39 @@ class ResearchRequestService:
                 planning_trace["artifact_bindings"] = artifact_descriptions
             except Exception as exc:
                 trace = getattr(exc, "planning_trace", {})
-                trace = {**trace, "planning_mode": "decomposed_research_design",
-                         "error": f"{type(exc).__name__}: {exc}",
-                         "classification": getattr(exc, "classification", "planning_failure")}
+                trace = {
+                    **trace,
+                    "planning_mode": "decomposed_research_design",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "classification": getattr(exc, "classification", "planning_failure"),
+                }
                 self._persist_blocked_proposal(session_id, objective, str(exc), trace)
-                raise ResearchLifecycleError(f"decomposed scientific planning failed: {exc}") from exc
+                raise ResearchLifecycleError(
+                    f"decomposed scientific planning failed: {exc}"
+                ) from exc
         else:
             from quant_agent.research.research_design_compiler import compile_research_design
-            from quant_agent.research.research_memory import design_fingerprint, render_research_memory
+            from quant_agent.research.research_memory import (
+                design_fingerprint,
+                render_research_memory,
+            )
             from quant_agent.research.scientific_templates import ScientificTemplateRegistry
             from quant_agent.schemas.scientific_artifacts import ScientificGraphBinding
             from quant_agent.schemas.research_design import ResearchDesign
+            from quant_agent.research.research_lifecycle import (
+                _artifact_row_domain,
+                _frame_fingerprint,
+            )
 
-            from quant_agent.research.research_lifecycle import _artifact_row_domain, _frame_fingerprint
             artifact_candidates = self._lifecycle.discover_scientific_artifacts(
                 session_id, dataset_id=snapshot.dataset_id
             )
             packet = render_research_memory(
-                session.research_knowledge, objective,
+                session.research_knowledge,
+                objective,
                 max_chars=self._max_research_design_memory_chars,
-                experiments=session.experiments, evidence=session.evidence,
+                experiments=session.experiments,
+                evidence=session.evidence,
                 artifacts=artifact_candidates,
             )
             candidate_by_id = {item["reference"].artifact_id: item for item in artifact_candidates}
@@ -333,81 +466,156 @@ class ResearchRequestService:
                 if metadata.dataset_id != snapshot.dataset_id:
                     status = "incompatible_dataset"
                 binding = ScientificGraphBinding(
-                    reference=f"@artifact:{alias}", structural_type=metadata.structural_type,
-                    semantic_role=metadata.semantic_role, dataset_id=metadata.dataset_id,
+                    reference=f"@artifact:{alias}",
+                    structural_type=metadata.structural_type,
+                    semantic_role=metadata.semantic_role,
+                    dataset_id=metadata.dataset_id,
                     dataset_fingerprint=metadata.dataset_fingerprint,
                     alignment_key=metadata.row_domain_identity,
-                    row_alignment="exact" if metadata.semantic_role == "predictive_signal" else "dataset",
+                    row_alignment="exact"
+                    if metadata.semantic_role == "predictive_signal"
+                    else "dataset",
                     target_identity=metadata.target_identity,
                     prediction_horizon=metadata.prediction_horizon,
                     partition_provenance=metadata.partition_provenance,
+                    observation_start=metadata.observation_start,
+                    observation_end=metadata.observation_end,
                     signal_identity=metadata.signal_identity,
                     availability_assumption=metadata.availability_assumption,
                 )
                 artifact_bindings[alias] = {
-                    "resource_name": resource_name, "binding": binding,
-                    "descriptor": descriptor, "metadata": metadata, "status": status,
+                    "resource_name": resource_name,
+                    "binding": binding,
+                    "descriptor": descriptor,
+                    "metadata": metadata,
+                    "status": status,
                 }
                 if status == "available":
                     artifact_context_resources[resource_name] = item["payload"]
+            source_snapshot = snapshot
             snapshot = _execution_context_with_resources(snapshot, artifact_context_resources)
             if len(context) > self._max_research_design_context_chars:
                 raise ResearchLifecycleError(
                     "research-design user context exceeds the configured character budget; "
                     "provide a shorter scientific summary"
                 )
-            templates = [{
-                "key": item.key, "purpose": item.description,
-                "parameters": dict(item.parameters), "assumptions": list(item.assumptions),
-                "input_ports": {name: port.model_dump(mode="json") for name, port in item.input_ports.items()},
-                "output_ports": {name: port.model_dump(mode="json") for name, port in item.output_ports.items()},
-            } for item in ScientificTemplateRegistry().all()]
+            templates = [
+                {
+                    "key": item.key,
+                    "purpose": item.description,
+                    "parameters": dict(item.parameters),
+                    "assumptions": list(item.assumptions),
+                    "input_ports": {
+                        name: _compact_model_port(port) for name, port in item.input_ports.items()
+                    },
+                    "output_ports": {
+                        name: _compact_model_port(port) for name, port in item.output_ports.items()
+                    },
+                }
+                for item in ScientificTemplateRegistry().all()
+            ]
             system = (
                 "Design one quantitative experiment that advances the session objective, using only the "
                 "supplied templates and trusted feature transforms. The experiment question may be narrower "
                 "than the session objective, but must remain in scope. Return the ResearchDesign schema. "
+                "Treat the user objective as the overall research direction, not a requirement to investigate "
+                "every aspect now. Select one focused, testable question whose answer meaningfully advances "
+                "that objective. Use the minimum sufficient methodology, composing templates when needed. "
+                "Explain what the experiment can establish and leave unresolved questions for later "
+                "evidence-driven investigations. Do not force a particular initial method or signal. "
                 "You may propose a novel signal only "
                 "as a bounded SignalExpression tree; never provide code, operation IDs, executor step IDs, "
-                "or invented data sources. Keep the experiment question within the session objective's scope. "
+                "or invented data sources. "
                 "Cite relevant memory using M# references. Reuse a listed scientific output by binding an input port to its invocation-local @artifact:A# reference. "
                 "A requested unavailable prerequisite must be stated in the design question/hypothesis and "
-                "must not be fabricated."
+                "must not be fabricated. The provider representation omits analysis source fields: for every "
+                "template with a panel input, explicitly bind panel to @dataset, @features, an offered artifact, "
+                "or an exact preceding temporal_partition output. Binding syntax is exact: for an analysis "
+                "signal port, use @signal for the top-level signal or @signal:NAME for a named signal "
+                "definition; put feature column names inside SignalExpression feature leaves. @features is "
+                "the whole transformed panel and is valid only as a panel reference; never use @features.COLUMN. "
+                "Prior analysis outputs use label.output_role. Before returning, verify the question, "
+                "hypothesis, signal, analyses, and intended conclusion are mutually consistent: each "
+                "substantive condition or comparison in the hypothesis must be investigated by the selected "
+                "analyses. Do not substitute another comparison merely because it is available. If the "
+                "available methods cannot support the intended conclusion, state that limit or narrow the "
+                "investigation. Avoid unsupported significance, causality, or generalization claims. "
+                "For a temporal partition, choose split_date strictly inside the supplied dataset temporal_range; "
+                "do not infer dates outside that range. "
+                "In port contracts, omitted optional fields mean no additional constraint; every displayed "
+                "contract value is binding."
             )
-            human = json.dumps({
-                "objective": objective,
-                "user_context": context,
-                "dataset_schema": {
-                    "columns": [{"name": str(column), "dtype": str(snapshot.dataset[column].dtype)}
-                                for column in snapshot.dataset.columns],
-                    "feature_columns": snapshot.feature_columns,
-                    "target_column": snapshot.target_column,
-                    "timestamp_column": snapshot.timestamp_column,
-                    "entity_column": snapshot.entity_column,
+            timestamp_values = (
+                pd.to_datetime(
+                    snapshot.dataset[snapshot.timestamp_column], errors="coerce"
+                ).dropna()
+                if snapshot.timestamp_column in snapshot.dataset.columns
+                else pd.Series(dtype="datetime64[ns]")
+            )
+            temporal_range = (
+                {
+                    "column": snapshot.timestamp_column,
+                    "min": timestamp_values.min().isoformat(),
+                    "max": timestamp_values.max().isoformat(),
+                }
+                if not timestamp_values.empty
+                else None
+            )
+            human = json.dumps(
+                {
+                    "objective": objective,
+                    "user_context": context,
+                    "dataset_schema": {
+                        "columns": {
+                            str(column): str(snapshot.dataset[column].dtype)
+                            for column in snapshot.dataset.columns
+                        },
+                        "feature_columns": snapshot.feature_columns,
+                        "target_column": snapshot.target_column,
+                        "timestamp_column": snapshot.timestamp_column,
+                        "entity_column": snapshot.entity_column,
+                        "temporal_range": temporal_range,
+                    },
+                    "allowed_feature_transforms": ["returns", "volume", "volatility"],
+                    "composition_rule": (
+                        "Give each analysis an optional unique label. Bind an input port to @dataset, @features, "
+                        "@signal or @signal:NAME, @artifact:A# from the listed reusable scientific outputs, or a prior node's "
+                        "semantic output as label.output_role. Signal ports bind to @signal or @signal:NAME; feature column "
+                        "names belong inside signal expressions, and @features is only a whole-panel reference. "
+                        "Python topologically orders nodes and resolves "
+                        "the roles; never provide operation names or executor references. "
+                        "A temporal_partition must precede any node that references its partition output role."
+                    ),
+                    "allowed_signal_operators": {
+                        "unary": ["negate", "absolute", "rank", "zscore", "log"],
+                        "binary": ["add", "subtract", "multiply", "divide"],
+                        "rolling": ["mean", "std", "sum", "min", "max"],
+                    },
+                    "templates": templates,
+                    "persisted_memory": packet.text,
+                    "artifacts": [
+                        {
+                            "reference": alias,
+                            "description": candidate_by_id[artifact_id]["descriptor"].logical_name,
+                            "semantic_role": candidate_by_id[artifact_id]["metadata"].semantic_role,
+                            "structural_type": candidate_by_id[artifact_id][
+                                "metadata"
+                            ].structural_type,
+                            "dataset_compatibility": candidate_by_id[artifact_id][
+                                "descriptor"
+                            ].compatibility,
+                            "status": artifact_bindings[alias]["status"],
+                        }
+                        for alias, artifact_id in packet.artifact_references.items()
+                    ],
                 },
-                "allowed_feature_transforms": ["returns", "volume", "volatility"],
-                "analysis_sources": ["dataset", "discovery_partition", "validation_partition"],
-                "composition_rule": (
-                    "Give each analysis an optional unique label. Bind an input port to @dataset, @features, @signal, @artifact:A#, "
-                    "@signal, or a prior node's semantic output as label.output_role. Python topologically "
-                    "orders nodes and resolves the roles; never provide operation names or executor references. "
-                    "A temporal_partition must precede any node that references its partition output role."
-                ),
-                "allowed_signal_operators": {
-                    "unary": ["negate", "absolute", "rank", "zscore", "log"],
-                    "binary": ["add", "subtract", "multiply", "divide"],
-                    "rolling": ["mean", "std", "sum", "min", "max"],
-                },
-                "templates": templates,
-                "persisted_memory": packet.text,
-                "artifact_reference_syntax": "@artifact:A# from the supplied reusable scientific outputs list",
-                "artifacts": [{"reference": alias, "description": candidate_by_id[artifact_id]["descriptor"].logical_name,
-                               "semantic_role": candidate_by_id[artifact_id]["metadata"].semantic_role,
-                               "structural_type": candidate_by_id[artifact_id]["metadata"].structural_type,
-                               "dataset_compatibility": candidate_by_id[artifact_id]["descriptor"].compatibility,
-                               "status": artifact_bindings[alias]["status"]}
-                              for alias, artifact_id in packet.artifact_references.items()],
-            }, ensure_ascii=False, sort_keys=True, default=str)
-            schema_bytes = len(json.dumps(ResearchDesign.model_json_schema(), sort_keys=True).encode("utf-8"))
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+            schema_bytes = len(
+                json.dumps(ResearchDesign.model_json_schema(), sort_keys=True).encode("utf-8")
+            )
             system_bytes = len(system.encode("utf-8"))
             human_bytes = len(human.encode("utf-8"))
             prompt_bytes = system_bytes + human_bytes
@@ -416,39 +624,333 @@ class ResearchRequestService:
                     "research-design prompt exceeds the configured byte budget; reduce data description "
                     "or raise the explicit budget"
                 )
+            correction_events: list[dict[str, Any]] = []
+            methodology_revision_events: list[dict[str, Any]] = []
+            normalization_events: list[dict[str, Any]] = []
+
+            def canonical_design_response(response: Any, *, stage: str) -> Any:
+                """Normalize known lossless wire mistakes before applying canonical validation."""
+                from quant_agent.research.provider_design import (
+                    normalize_provider_design_payload,
+                    provider_to_canonical,
+                )
+                from quant_agent.schemas.research_design import ResearchDesign
+
+                if not isinstance(response, dict) or set(response) != {
+                    "raw", "parsed", "parsing_error"
+                }:
+                    raise ValueError(f"{stage} returned a malformed structured response envelope")
+                parsed_value = response.get("parsed")
+                raw_message = response.get("raw")
+                content = getattr(raw_message, "content", None)
+                if (
+                    response.get("parsing_error") is None
+                    and isinstance(parsed_value, ResearchDesign)
+                    and not (isinstance(content, str) and content)
+                ):
+                    return parsed_value
+                provider_payload: Any = None
+                if isinstance(content, str) and content:
+                    try:
+                        provider_payload = json.loads(content)
+                    except (TypeError, ValueError):
+                        provider_payload = None
+                if not isinstance(provider_payload, dict) and parsed_value is not None:
+                    if isinstance(parsed_value, ResearchDesign):
+                        provider_payload = parsed_value.model_dump(mode="json")
+                    elif isinstance(parsed_value, dict):
+                        provider_payload = parsed_value
+                if isinstance(provider_payload, dict) and response.get("parsing_error") is None:
+                    provider_payload = json.loads(json.dumps(provider_payload))
+                    for analysis in provider_payload.get("analyses", []):
+                        if isinstance(analysis, dict):
+                            analysis.pop("source", None)
+                if not isinstance(provider_payload, dict):
+                    raise ValueError(
+                        f"{stage} failed parsing and retained no recoverable raw design: "
+                        f"{response.get('parsing_error')}"
+                    ) from response.get("parsing_error")
+                normalized, events = normalize_provider_design_payload(
+                    provider_payload,
+                    dataset=snapshot.dataset,
+                    feature_columns=list(snapshot.feature_columns or []),
+                )
+                normalization_events.extend(
+                    {"stage": stage, **event} for event in events
+                )
+                try:
+                    design_value = provider_to_canonical(normalized)
+                except Exception as exc:
+                    setattr(exc, "provider_design_payload", provider_payload)
+                    setattr(exc, "normalization_events", events)
+                    raise
+                return design_value
+
             try:
                 structured = self._model.with_structured_output(
-                    ResearchDesign, method="json_schema", include_raw=True,
+                    ResearchDesign,
+                    method="json_schema",
+                    include_raw=True,
                 )
                 raw = invoke_runnable(
-                    structured, [("system", system), ("human", human)],
-                    config=child_trace_config(config, run_name="research_design", metadata={
-                        "planning_mode": "research_design",
-                        "research_session_id": session_id,
-                    }),
+                    structured,
+                    [("system", system), ("human", human)],
+                    config=child_trace_config(
+                        config,
+                        run_name="research_design",
+                        metadata={
+                            "planning_mode": "research_design",
+                            "research_session_id": session_id,
+                        },
+                    ),
                 )
-                if not isinstance(raw, dict) or set(raw) != {"raw", "parsed", "parsing_error"}:
-                    raise ValueError("structured design output returned a malformed envelope")
-                if raw["parsing_error"] is not None or raw["parsed"] is None:
-                    raise ValueError(f"structured design output failed parsing: {raw['parsing_error']}")
-                design = raw["parsed"] if isinstance(raw["parsed"], ResearchDesign) else ResearchDesign.model_validate(raw["parsed"])
+                design = canonical_design_response(raw, stage="initial ResearchDesign")
+                planner_prompt_messages = [
+                    {"role": "system", "content": system},
+                    {"role": "human", "content": human},
+                ]
                 unknown_refs = set(design.memory_references) - set(packet.references)
                 if unknown_refs:
-                    raise ValueError(f"design cites unknown memory references: {sorted(unknown_refs)}")
-                compilation = compile_research_design(
-                    design, registry, dataset=snapshot.dataset, dataset_id=snapshot.dataset_id,
-                    feature_columns=snapshot.feature_columns, target_column=snapshot.target_column,
-                    timestamp_column=snapshot.timestamp_column, entity_column=snapshot.entity_column,
-                    artifact_bindings=artifact_bindings,
-                    dataset_fingerprint=_frame_fingerprint(snapshot.dataset),
-                    prediction_horizon=(str(snapshot.dataset.attrs.get("prediction_horizon"))
-                                        if snapshot.dataset.attrs.get("prediction_horizon") is not None else None),
-                    dataset_row_domain_identity=_artifact_row_domain(snapshot.dataset, snapshot),
+                    raise ValueError(
+                        f"design cites unknown memory references: {sorted(unknown_refs)}"
+                    )
+                # Keep only artifacts the accepted design actually binds. The full
+                # offer is prompt context; unselected payloads are not execution inputs.
+                used_aliases = {
+                    reference.removeprefix("@artifact:")
+                    for analysis in design.analyses
+                    for reference in analysis.inputs.values()
+                    if reference.startswith("@artifact:")
+                }
+                artifact_context_resources = {
+                    binding["resource_name"]: candidate_by_id[packet.artifact_references[alias]][
+                        "payload"
+                    ]
+                    for alias, binding in artifact_bindings.items()
+                    if alias in used_aliases and binding["status"] == "available"
+                }
+                snapshot = _execution_context_with_resources(
+                    source_snapshot, artifact_context_resources
                 )
+                original_design = design
+                recovery_design = design
+                def compile_design(candidate: Any) -> Any:
+                    return compile_research_design(
+                        candidate,
+                        registry,
+                        dataset=snapshot.dataset,
+                        dataset_id=snapshot.dataset_id,
+                        feature_columns=snapshot.feature_columns,
+                        target_column=snapshot.target_column,
+                        timestamp_column=snapshot.timestamp_column,
+                        entity_column=snapshot.entity_column,
+                        artifact_bindings=artifact_bindings,
+                        dataset_fingerprint=_frame_fingerprint(snapshot.dataset),
+                        prediction_horizon=(
+                            str(snapshot.dataset.attrs.get("prediction_horizon"))
+                            if snapshot.dataset.attrs.get("prediction_horizon") is not None
+                            else None
+                        ),
+                        dataset_row_domain_identity=_artifact_row_domain(
+                            snapshot.dataset, snapshot
+                        ),
+                    )
+
+                def compile_with_methodology_revision(candidate: Any) -> tuple[Any, Any]:
+                    nonlocal recovery_design
+                    recovery_design = candidate
+                    try:
+                        return compile_design(candidate), candidate
+                    except Exception as failure:
+                        if getattr(failure, "code", None) != "SCIENTIFIC_RESOURCE_INCOMPATIBILITY":
+                            raise
+                        prior_revisions = sum(
+                            len((record.planning_trace or {}).get("methodology_revision_events", []))
+                            for record in session.experiments
+                        )
+                        prior_revisions += sum(
+                            "methodology_revision_calls=1" in proposal.constraints
+                            for proposal in session.research_knowledge.blocked_proposals
+                        )
+                        if methodology_revision_events or prior_revisions >= 2:
+                            raise
+                        revision_system = (
+                            "Your proposed methodology cannot execute or support the intended investigation "
+                            "for the specific reasons supplied. Revise the methodology while preserving the "
+                            "scientific question and intended hypothesis wherever scientifically possible. "
+                            "Use only supported capabilities and resources. If the question cannot be answered "
+                            "using available methods, state the limitation rather than substituting an unrelated "
+                            "investigation. Return a ResearchDesign. Preserve question and hypothesis exactly; "
+                            "methodology, dependencies, bindings, and method parameters may change. Use exact "
+                            "binding syntax: panel inputs bind to @dataset, @features, @artifact:A#, or a prior "
+                            "label.output_role. Signal inputs bind to @signal or @signal:NAME; feature names "
+                            "belong inside SignalExpression feature leaves. @features is a whole-panel reference, "
+                            "never @features.COLUMN. Do not omit the @ prefix from signal aliases."
+                        )
+                        revision_human = json.dumps({
+                            "objective": objective,
+                            "current_question": candidate.question,
+                            "original_hypothesis": candidate.hypothesis,
+                            "proposed_design": candidate.model_dump(mode="json"),
+                            "validation_feedback": {
+                                "category": failure.code,
+                                "node": getattr(failure, "node", None),
+                                "message": str(failure),
+                            },
+                            "available_methodologies": [
+                                {"key": item.key, "description": item.description,
+                                 "methods": list(item.supported_methods),
+                                 "limitations": list(item.assumptions),
+                                 "prerequisites": list(item.preconditions)}
+                                for item in ScientificTemplateRegistry().all()
+                            ],
+                            "dataset_schema": {
+                                "columns": {str(c): str(snapshot.dataset[c].dtype) for c in snapshot.dataset.columns},
+                                "feature_columns": snapshot.feature_columns,
+                                "target_column": snapshot.target_column,
+                                "timestamp_column": snapshot.timestamp_column,
+                                "entity_column": snapshot.entity_column,
+                                "temporal_range": temporal_range,
+                            },
+                            "available_artifacts": [
+                                {
+                                    "reference": f"@artifact:{alias}",
+                                    "logical_name": binding["descriptor"].logical_name,
+                                    "semantic_role": binding["metadata"].semantic_role,
+                                    "structural_type": binding["metadata"].structural_type,
+                                    "status": binding["status"],
+                                }
+                                for alias, binding in artifact_bindings.items()
+                            ],
+                        }, ensure_ascii=False)
+                        revision_messages = [
+                            ("system", revision_system),
+                            ("human", revision_human),
+                        ]
+                        response = invoke_runnable(
+                            self._model.with_structured_output(ResearchDesign, method="json_schema", include_raw=True),
+                            revision_messages,
+                            config=child_trace_config(config, run_name="research_design_methodology_revision",
+                                metadata={"planning_mode": "research_design", "research_session_id": session_id,
+                                          "revision_attempt": 1}),
+                        )
+                        revision_event: dict[str, Any] = {
+                            "kind": "methodology_revision",
+                            "attempt": 1,
+                            "trigger": {"code": failure.code, "node": getattr(failure, "node", None), "message": str(failure)},
+                            "prompt_messages": [{"role": role, "content": content} for role, content in revision_messages],
+                            "raw_provider_response": _trace_provider_value(response.get("raw") if isinstance(response, dict) else response),
+                            "provider_parsing_error": str(response.get("parsing_error"))[:2000] if isinstance(response, dict) else None,
+                            "revised_design": None,
+                        }
+                        methodology_revision_events.append(revision_event)
+                        revised = canonical_design_response(
+                            response, stage="methodology-revision ResearchDesign"
+                        )
+                        recovery_design = revised
+                        preserved = revised.question == candidate.question and revised.hypothesis == candidate.hypothesis
+                        revision_event.update({
+                            "scientific_question_and_hypothesis_preserved": preserved,
+                            "revised_design": revised.model_dump(mode="json"),
+                            "normalization_events": [
+                                event for event in normalization_events
+                                if event.get("stage") == "methodology-revision ResearchDesign"
+                            ],
+                        })
+                        if not preserved:
+                            raise ValueError("methodology revision changed the selected scientific question or hypothesis") from failure
+                        return compile_design(revised), revised
+
+                try:
+                    compilation, design = compile_with_methodology_revision(design)
+                except Exception as compile_error:
+                    from quant_agent.research.research_design_bindings import (
+                        correction_messages,
+                        correction_preserves_science,
+                        missing_signal_binding_feature,
+                    )
+
+                    selected_feature = missing_signal_binding_feature(
+                        recovery_design,
+                        compile_error,
+                        dataset=snapshot.dataset,
+                        feature_columns=snapshot.feature_columns,
+                    )
+                    if selected_feature is None or correction_events:
+                        raise
+                    correction_prompt = correction_messages(
+                        recovery_design,
+                        error=compile_error,
+                        selected_feature=selected_feature,
+                        dataset_columns=[str(column) for column in snapshot.dataset.columns],
+                    )
+                    correction_response = invoke_runnable(
+                        self._model.with_structured_output(
+                            ResearchDesign, method="json_schema", include_raw=True
+                        ),
+                        correction_prompt,
+                        config=child_trace_config(
+                            config,
+                            run_name="research_design_operational_correction",
+                            metadata={
+                                "planning_mode": "research_design",
+                                "research_session_id": session_id,
+                                "correction_attempt": 1,
+                            },
+                        ),
+                    )
+                    if not isinstance(correction_response, dict) or set(correction_response) != {
+                        "raw",
+                        "parsed",
+                        "parsing_error",
+                    }:
+                        raise ValueError(
+                            "operational correction returned a malformed structured response"
+                        )
+                    if (
+                        correction_response["parsing_error"] is not None
+                        or correction_response["parsed"] is None
+                    ):
+                        raise ValueError(
+                            f"operational correction failed parsing: {correction_response['parsing_error']}"
+                        )
+                    corrected = (
+                        correction_response["parsed"]
+                        if isinstance(correction_response["parsed"], ResearchDesign)
+                        else ResearchDesign.model_validate(correction_response["parsed"])
+                    )
+                    preserved = correction_preserves_science(
+                        recovery_design,
+                        corrected,
+                        selected_feature=selected_feature,
+                    )
+                    correction_events.append(
+                        {
+                            "kind": "operational_correction",
+                            "attempt": 1,
+                            "trigger": f"{type(compile_error).__name__}: {compile_error}",
+                            "selected_feature": selected_feature,
+                            "scientific_projection_preserved": preserved,
+                            "prompt_messages": [
+                                {"role": role, "content": content}
+                                for role, content in correction_prompt
+                            ],
+                            "raw_provider_response": _trace_provider_value(
+                                correction_response["raw"]
+                            ),
+                            "corrected_design": corrected.model_dump(mode="json"),
+                        }
+                    )
+                    if not preserved:
+                        raise ValueError(
+                            "operational correction changed a scientific decision"
+                        ) from compile_error
+                    compilation, corrected = compile_with_methodology_revision(corrected)
+                    design = corrected
                 plan = compilation.plan
                 planning_trace = {
                     "planning_mode": "research_design",
-                    "model_invocations": 1,
+                    "model_invocations": 1 + len(correction_events) + len(methodology_revision_events),
                     "prompt_bytes": prompt_bytes,
                     "system_prompt_bytes": system_bytes,
                     "human_context_bytes": human_bytes,
@@ -464,14 +966,30 @@ class ResearchRequestService:
                         "prompt_bytes": self._max_research_design_prompt_bytes,
                     },
                     "research_design": design.model_dump(mode="json"),
-                    "design_fingerprint": design_fingerprint(design, dataset_id=snapshot.dataset_id),
+                    "original_research_design": original_design.model_dump(mode="json"),
+                    "operational_correction_events": correction_events,
+                    "methodology_revision_events": methodology_revision_events,
+                    "normalization_events": normalization_events,
+                    "prompt_messages": planner_prompt_messages,
+                    "raw_provider_response": _trace_provider_value(raw["raw"]),
+                    "design_fingerprint": design_fingerprint(
+                        design, dataset_id=snapshot.dataset_id
+                    ),
                     "memory_reference_map": packet.references,
                     "artifact_reference_map": packet.artifact_references,
                     "consumed_scientific_artifacts": [
-                        {"artifact_id": packet.artifact_references[ref.removeprefix("@artifact:")],
-                         "local_reference": ref, "input_role": role,
-                         "producing_experiment_id": artifact_bindings[ref.removeprefix("@artifact:")]["metadata"].producing_experiment_id}
-                        for analysis in design.analyses for role, ref in analysis.inputs.items()
+                        {
+                            "artifact_id": packet.artifact_references[
+                                ref.removeprefix("@artifact:")
+                            ],
+                            "local_reference": ref,
+                            "input_role": role,
+                            "producing_experiment_id": artifact_bindings[
+                                ref.removeprefix("@artifact:")
+                            ]["metadata"].producing_experiment_id,
+                        }
+                        for analysis in design.analyses
+                        for role, ref in analysis.inputs.items()
                         if ref.startswith("@artifact:")
                     ],
                     "selected_templates": list(compilation.selected_templates),
@@ -480,20 +998,60 @@ class ResearchRequestService:
                     "plan": plan.model_dump(mode="json"),
                 }
             except Exception as exc:
-                trace = {"planning_mode": "research_design", "error": f"{type(exc).__name__}: {exc}"}
+                trace = {
+                    "planning_mode": "research_design",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                if "raw" in locals():
+                    trace["prompt_messages"] = (
+                        [
+                            {"role": role, "content": content}
+                            for role, content in planner_prompt_messages
+                        ]
+                        if "planner_prompt_messages" in locals()
+                        else []
+                    )
+                    trace["raw_provider_response"] = _trace_provider_value(raw.get("raw"))
+                    trace["provider_parsing_error"] = str(raw.get("parsing_error"))[:2000]
+                if "correction_response" in locals():
+                    trace["operational_correction_event"] = {
+                        "prompt_messages": [
+                            {"role": role, "content": content}
+                            for role, content in correction_prompt
+                        ],
+                        "raw_provider_response": _trace_provider_value(
+                            correction_response.get("raw")
+                        ),
+                        "parsing_error": str(correction_response.get("parsing_error"))[:2000],
+                    }
+                if "original_design" in locals() and original_design is not None:
+                    trace["original_research_design"] = original_design.model_dump(mode="json")
+                if "design" in locals() and isinstance(design, ResearchDesign):
+                    trace["last_assessed_research_design"] = design.model_dump(mode="json")
+                if "correction_events" in locals():
+                    trace["operational_correction_events"] = correction_events
+                if "methodology_revision_events" in locals():
+                    trace["methodology_revision_events"] = methodology_revision_events
+                if "normalization_events" in locals():
+                    trace["normalization_events"] = normalization_events
                 if getattr(exc, "code", None):
                     trace["composition_diagnostic"] = {
-                        "code": exc.code, "node": getattr(exc, "node", None),
+                        "code": exc.code,
+                        "node": getattr(exc, "node", None),
                         "message": str(exc),
                     }
                 self._persist_blocked_proposal(session_id, objective, str(exc), trace)
-                raise ResearchLifecycleError(f"research design could not be compiled: {exc}") from exc
+                raise ResearchLifecycleError(
+                    f"research design could not be compiled: {exc}"
+                ) from exc
         prepared = PreparedResearchPlan(
             plan=plan,
             dataset_fingerprint=fingerprint_execution_context(snapshot),
             registry_fingerprint=fingerprint_registry(registry),
             planning_trace=planning_trace,
-            artifact_context_resources=artifact_context_resources if self._planning_mode in {"research_design", "decomposed_research_design"} else {},
+            artifact_context_resources=artifact_context_resources
+            if self._planning_mode in {"research_design", "decomposed_research_design"}
+            else {},
         )
         return PreparedResearchPlan(
             plan=_with_idempotency_identity(prepared.plan, session_id, idempotency_key),
@@ -517,7 +1075,9 @@ class ResearchRequestService:
         session = self._lifecycle.get(session_id)
         self._ensure_session_dataset(session, execution_context)
         registry = self._trusted_registry()
-        effective_context = _execution_context_with_resources(execution_context, prepared.artifact_context_resources)
+        effective_context = _execution_context_with_resources(
+            execution_context, prepared.artifact_context_resources
+        )
         if fingerprint_execution_context(effective_context) != prepared.dataset_fingerprint:
             raise ResearchLifecycleError(
                 "execution dataset or feature contract changed after plan composition"
@@ -559,20 +1119,18 @@ class ResearchRequestService:
         returned from session state; a lingering running record is reconciled through the
         lifecycle's recovery API and returned as failed.
         """
-        self._validate_request(
-            session_id=session_id,
-            objective=objective,
-            context="",
-            execution_context=execution_context,
-            hypothesis_ids=hypothesis_ids,
-            idempotency_key=idempotency_key,
-        )
         self.validate_prepared_plan(session_id, prepared, execution_context)
         # Research-design hypotheses are registered deterministically at the lifecycle
         # boundary. The model supplies only a statement; Python owns canonical IDs.
         trace = planning_trace or prepared.planning_trace
-        design_payload = (trace.get("research_design") or trace.get("final_research_design")) if isinstance(trace, dict) else None
-        proposed_statement = design_payload.get("hypothesis") if isinstance(design_payload, dict) else None
+        design_payload = (
+            (trace.get("research_design") or trace.get("final_research_design"))
+            if isinstance(trace, dict)
+            else None
+        )
+        proposed_statement = (
+            design_payload.get("hypothesis") if isinstance(design_payload, dict) else None
+        )
         effective_hypothesis_ids = list(hypothesis_ids)
         if isinstance(proposed_statement, str) and proposed_statement.strip():
             session, registered_id = self._lifecycle.register_proposed_hypothesis(
@@ -580,6 +1138,10 @@ class ResearchRequestService:
             )
             if registered_id not in effective_hypothesis_ids:
                 effective_hypothesis_ids.append(registered_id)
+        if not effective_hypothesis_ids:
+            raise ResearchLifecycleError(
+                "the research design must provide a testable hypothesis before execution"
+            )
         self._validate_request(
             session_id=session_id,
             objective=objective,
@@ -619,9 +1181,11 @@ class ResearchRequestService:
         return self._lifecycle.execute(
             session_id,
             plan,
-            _snapshot_execution_context(_execution_context_with_resources(
-                execution_context, prepared.artifact_context_resources
-            )),
+            _snapshot_execution_context(
+                _execution_context_with_resources(
+                    execution_context, prepared.artifact_context_resources
+                )
+            ),
             hypothesis_ids=effective_hypothesis_ids,
             objective=objective,
             assumptions=assumptions,
@@ -678,24 +1242,38 @@ class ResearchRequestService:
         """Append a stable non-executable planning failure to session knowledge."""
         from hashlib import sha256
         from quant_agent.schemas.research_knowledge import (
-            BlockedExperimentProposal, ResearchKnowledgeUpdate,
+            BlockedExperimentProposal,
+            ResearchKnowledgeUpdate,
         )
 
         trace_json = json.dumps(trace, sort_keys=True, default=str)
-        proposal_id = "blocked-" + sha256(f"{objective}|{trace_json}".encode("utf-8")).hexdigest()[:24]
+        proposal_id = (
+            "blocked-" + sha256(f"{objective}|{trace_json}".encode("utf-8")).hexdigest()[:24]
+        )
         diagnostics = [
-            item for report in trace.get("automatic_verifications", [])
+            item
+            for report in trace.get("automatic_verifications", [])
             for item in report.get("diagnostics", [])
         ]
         compilation = trace.get("compilation", {})
         for key in ("ambiguities", "missing_prerequisites", "errors"):
             diagnostics.extend(compilation.get(key, []))
         proposal = BlockedExperimentProposal(
-            proposal_id=proposal_id, research_question=objective[:2000], reason=reason[:2000],
-            missing_prerequisites=[str(item.get("message", item.get("reason", item.get("code", ""))))[:500]
-                                   for item in diagnostics[:50]],
-            constraints=[str(item.get("code", "planning_validation")) for item in diagnostics[:50]],
-            retry_conditions=["Retry after correcting the reported contract fields or supplying missing data."],
+            proposal_id=proposal_id,
+            research_question=objective[:2000],
+            reason=reason[:2000],
+            missing_prerequisites=[
+                str(item.get("message", item.get("reason", item.get("code", ""))))[:500]
+                for item in diagnostics[:50]
+            ],
+            constraints=[
+                *[str(item.get("code", "planning_validation")) for item in diagnostics[:48]],
+                *(["methodology_revision_calls=1"] if trace.get("methodology_revision_events") else []),
+            ],
+            retry_conditions=[
+                "Retry after correcting the reported contract fields or supplying missing data."
+            ],
+            planning_trace=trace,
         )
         self._lifecycle.update_research_knowledge(
             session_id, ResearchKnowledgeUpdate(blocked_proposals=[proposal])
@@ -780,15 +1358,40 @@ def _execution_context_with_resources(
 ) -> ExecutionContext:
     resources = dict(context.context_resources)
     for name, value in additional.items():
-        if name in resources and resource_fingerprint(resources[name]) != resource_fingerprint(value):
+        if name in resources and resource_fingerprint(resources[name]) != resource_fingerprint(
+            value
+        ):
             raise ResearchLifecycleError(f"scientific artifact resource name collision: {name}")
         resources[name] = value
     return ExecutionContext(
-        dataset=context.dataset, dataset_id=context.dataset_id,
-        feature_columns=list(context.feature_columns), target_column=context.target_column,
-        timestamp_column=context.timestamp_column, entity_column=context.entity_column,
-        metadata=deepcopy(context.metadata), context_resources=resources,
+        dataset=context.dataset,
+        dataset_id=context.dataset_id,
+        feature_columns=list(context.feature_columns),
+        target_column=context.target_column,
+        timestamp_column=context.timestamp_column,
+        entity_column=context.entity_column,
+        metadata=deepcopy(context.metadata),
+        context_resources=resources,
     )
+
+
+def _trace_provider_value(value: Any) -> Any:
+    """Serialize a raw provider value for the protected trace without credential fields."""
+    if hasattr(value, "model_dump"):
+        try:
+            value = value.model_dump(mode="json")
+        except Exception:
+            value = str(value)
+    if isinstance(value, dict):
+        return {
+            key: "[REDACTED]"
+            if any(token in str(key).casefold() for token in ("api_key", "authorization", "secret"))
+            else _trace_provider_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_trace_provider_value(item) for item in value]
+    return value
 
 
 def fingerprint_execution_context(context: ExecutionContext) -> str:

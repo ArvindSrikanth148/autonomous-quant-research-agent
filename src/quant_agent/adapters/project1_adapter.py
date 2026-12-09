@@ -42,20 +42,20 @@ class Project1Adapter:
 
     def __init__(
         self,
-        project1_root: str | Path,
+        project1_root: str | Path | None = None,
         timeout_seconds: int = 180,
         output_dir: str | Path | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
 
-        self.project1_root = Path(project1_root).expanduser().resolve()
+        project2_root = Path(__file__).resolve().parents[3]
+        vendored_engine_root = (project2_root / "vendor" / "project1_engine").resolve()
+        selected_root = project1_root if project1_root is not None else vendored_engine_root
+        self.project1_root = Path(selected_root).expanduser().resolve()
         self.timeout_seconds = timeout_seconds
         if not self.project1_root.is_dir():
             raise Project1AdapterError(f"Project 1 repository does not exist: {self.project1_root}")
-
-        project2_root = Path(__file__).resolve().parents[3]
-        vendored_engine_root = (project2_root / "vendor" / "project1_engine").resolve()
         windows_python = self.project1_root / ".venv" / "Scripts" / "python.exe"
         unix_python = self.project1_root / ".venv" / "bin" / "python"
         if windows_python.is_file():

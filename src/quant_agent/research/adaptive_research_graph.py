@@ -48,11 +48,19 @@ from quant_agent.schemas.research_records import (
     ResearchActionRecord,
     ResearchDecisionRecord,
     ResearchSessionRecord,
+    ScientificInterpretationRecord,
+    AnalyticalConclusion,
+    metric_value_at_path,
 )
 from quant_agent.schemas.research_knowledge import (
-    BlockedExperimentProposal, CandidateFollowUpExperiment, ExperimentDependency,
-    ResearchAssumption, ResearchFinding, ResearchHypothesisKnowledge,
-    ResearchKnowledgeUpdate, ResearchQuestion,
+    BlockedExperimentProposal,
+    CandidateFollowUpExperiment,
+    ExperimentDependency,
+    ResearchAssumption,
+    ResearchFinding,
+    ResearchHypothesisKnowledge,
+    ResearchKnowledgeUpdate,
+    ResearchQuestion,
 )
 
 MAX_GRAPH_ITERATIONS = 5
@@ -71,10 +79,18 @@ class ResearchInterpretation(BaseModel):
     next_context: str = Field(min_length=1, max_length=8000)
     evidence_assessments: list[EvidenceAssessment] = Field(min_length=1, max_length=1000)
     hypothesis_revision: "HypothesisRevisionProposal | None" = None
-    established_findings: list["InterpretationFinding"] = Field(default_factory=list, max_length=100)
-    remaining_uncertainties: list["InterpretationUncertainty"] = Field(default_factory=list, max_length=100)
-    hypothesis_assessments: list["HypothesisAssessmentProposal"] = Field(default_factory=list, max_length=100)
-    unassessed_hypotheses: list["InterpretationUnassessedHypothesis"] = Field(default_factory=list, max_length=100)
+    established_findings: list["InterpretationFinding"] = Field(
+        default_factory=list, max_length=100
+    )
+    remaining_uncertainties: list["InterpretationUncertainty"] = Field(
+        default_factory=list, max_length=100
+    )
+    hypothesis_assessments: list["HypothesisAssessmentProposal"] = Field(
+        default_factory=list, max_length=100
+    )
+    unassessed_hypotheses: list["InterpretationUnassessedHypothesis"] = Field(
+        default_factory=list, max_length=100
+    )
     assumptions: list["InterpretationAssumption"] = Field(default_factory=list, max_length=100)
     follow_up_candidates: list["FollowUpCandidate"] = Field(default_factory=list, max_length=3)
     blocked_follow_ups: list["BlockedFollowUp"] = Field(default_factory=list, max_length=100)
@@ -150,7 +166,9 @@ class BlockedFollowUp(BaseModel):
 class HypothesisAssessmentProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     hypothesis_id: str = Field(min_length=1, max_length=128)
-    assessment: Literal["untested", "provisionally_supported", "mixed", "provisionally_contradicted", "inconclusive"]
+    assessment: Literal[
+        "untested", "provisionally_supported", "mixed", "provisionally_contradicted", "inconclusive"
+    ]
     rationale: str = Field(min_length=1, max_length=2000)
     evidence_ids: list[str] = Field(default_factory=list, max_length=100)
 
@@ -222,6 +240,9 @@ class AdaptiveResearchState(AdaptiveResearchInput, total=False):
     remaining_execution_budget: int
     session_lifecycle_status: str
     interpretation_json: str
+    scientific_interpretation_json: str
+    scientific_interpretation_packet_json: str
+    strategy_attempts_json: str
     active_hypothesis_ids: list[str]
     interpretation_packet_json: str
     interpretation_attempts_json: str
@@ -268,7 +289,16 @@ class _LLMInterpretationUncertainty(BaseModel):
 class _LLMHypothesisReview(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     hypothesis_id: str = Field(min_length=1, max_length=128)
-    assessment: Literal["untested", "provisionally_supported", "mixed", "provisionally_contradicted", "inconclusive"] | None = None
+    assessment: (
+        Literal[
+            "untested",
+            "provisionally_supported",
+            "mixed",
+            "provisionally_contradicted",
+            "inconclusive",
+        ]
+        | None
+    ) = None
     rationale: str | None = Field(default=None, max_length=500)
     evidence_refs: list[str] = Field(default_factory=list, max_length=10)
     unassessed_reason: str | None = Field(default=None, max_length=500)
@@ -277,7 +307,9 @@ class _LLMHypothesisReview(BaseModel):
     def has_assessment_or_reason(self) -> _LLMHypothesisReview:
         if self.unassessed_reason:
             if self.assessment not in {None, "untested"} or self.evidence_refs:
-                raise ValueError("an unassessed hypothesis may only use assessment='untested' and no evidence refs")
+                raise ValueError(
+                    "an unassessed hypothesis may only use assessment='untested' and no evidence refs"
+                )
             return self
         if self.assessment is None:
             raise ValueError("hypothesis review must contain an assessment or unassessed_reason")
@@ -290,14 +322,16 @@ class _LLMFollowUpCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     research_question: str = Field(min_length=10, max_length=500)
     uncertainty_addressed: str = Field(
-        min_length=1, max_length=500,
+        min_length=1,
+        max_length=500,
         description="Copy the exact question from remaining_uncertainties that this candidate addresses.",
     )
     scientific_rationale: str = Field(min_length=1, max_length=500)
     hypothesis_id: str | None = None
     data_scope: Literal["available_dataset", "requires_additional_data"]
     required_data: list[str] = Field(
-        min_length=1, max_length=10,
+        min_length=1,
+        max_length=10,
         description="List dataset resource names or columns required by the experiment.",
     )
     evidence_refs: list[str] = Field(min_length=1, max_length=10)
@@ -313,6 +347,7 @@ class _LLMBlockedFollowUp(BaseModel):
 
 class LLMResearchInterpretation(BaseModel):
     """Compact model-facing interpretation; canonical records are built after validation."""
+
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     decision: Literal["continue", "revise", "stop"]
     rationale: str = Field(min_length=10, max_length=1000)
@@ -321,7 +356,8 @@ class LLMResearchInterpretation(BaseModel):
     established_findings: list[_LLMInterpretationFinding] = Field(max_length=10)
     remaining_uncertainties: list[_LLMInterpretationUncertainty] = Field(max_length=10)
     hypothesis_reviews: list[_LLMHypothesisReview] = Field(
-        min_length=1, max_length=20,
+        min_length=1,
+        max_length=20,
         description="One entry per active hypothesis: assessment with rationale and evidence, or explicit unassessed_reason.",
     )
     follow_up_candidates: list[_LLMFollowUpCandidate] = Field(max_length=3)
@@ -335,13 +371,85 @@ class LLMResearchInterpretation(BaseModel):
     def continuation_is_actionable(self) -> LLMResearchInterpretation:
         if self.decision == "continue":
             if not self.remaining_uncertainties or not self.follow_up_candidates:
-                raise ValueError("continue requires an unresolved uncertainty and a typed follow-up candidate")
+                raise ValueError(
+                    "continue requires an unresolved uncertainty and a typed follow-up candidate"
+                )
             if not self.established_findings and not self.insufficient_evidence:
-                raise ValueError("continue requires a finding or an explicit insufficiency statement")
+                raise ValueError(
+                    "continue requires a finding or an explicit insufficiency statement"
+                )
             if any(item.data_scope != "available_dataset" for item in self.follow_up_candidates):
                 raise ValueError("continue candidates must use available dataset resources")
         elif self.follow_up_candidates:
-            raise ValueError("non-continuation decisions must not include executable follow-up candidates")
+            raise ValueError(
+                "non-continuation decisions must not include executable follow-up candidates"
+            )
+        return self
+
+
+class LLM2AFinding(BaseModel):
+    """Compact interpretation claim grounded by evidence and metric references."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    claim: str = Field(min_length=1, max_length=1000)
+    evidence_refs: list[str] = Field(min_length=1, max_length=10)
+    metric_refs: list[str] = Field(default_factory=list, max_length=10)
+    limitations: list[str] = Field(default_factory=list, max_length=10)
+    nature: Literal["direct_observation", "qualified_interpretation"]
+
+
+class LLM2AHypothesisAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    hypothesis_id: str = Field(min_length=1, max_length=128)
+    assessment: Literal[
+        "untested", "provisionally_supported", "mixed", "provisionally_contradicted", "inconclusive"
+    ]
+    rationale: str = Field(min_length=1, max_length=800)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=10)
+
+
+class LLM2AUncertainty(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=500)
+    why_unresolved: str = Field(min_length=1, max_length=500)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=10)
+
+
+class LLM2AScientificInterpretation(BaseModel):
+    """Provider-facing scientific assessment; contains no research decision fields."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    hypothesis_assessments: list[LLM2AHypothesisAssessment] = Field(min_length=1, max_length=20)
+    findings: list[LLM2AFinding] = Field(default_factory=list, max_length=10)
+    uncertainties: list[LLM2AUncertainty] = Field(default_factory=list, max_length=10)
+    limitations: list[str] = Field(min_length=1, max_length=20)
+
+
+class LLM2BResearchStrategyDecision(BaseModel):
+    """Provider-facing next-direction choice, without executable methodology."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    decision: Literal["continue", "stop"]
+    next_question: str | None = Field(default=None, min_length=10, max_length=1000)
+    motivating_uncertainty_refs: list[str] = Field(default_factory=list, max_length=10)
+    motivating_evidence_refs: list[str] = Field(default_factory=list, max_length=10)
+    relevant_limitation_refs: list[str] = Field(default_factory=list, max_length=10)
+    relevant_capability_refs: list[str] = Field(default_factory=list, max_length=6)
+    required_available_resource_refs: list[str] = Field(default_factory=list, max_length=20)
+    expected_information: str = Field(min_length=1, max_length=800)
+    decision_rationale: str = Field(min_length=10, max_length=1000)
+
+    @model_validator(mode="after")
+    def decision_fields_are_consistent(self) -> LLM2BResearchStrategyDecision:
+        if self.decision == "continue":
+            if not self.next_question or not self.motivating_uncertainty_refs:
+                raise ValueError("continue requires a focused question and motivating uncertainty")
+            if not self.motivating_evidence_refs:
+                raise ValueError("continue requires evidence references")
+            if not self.relevant_capability_refs or not self.required_available_resource_refs:
+                raise ValueError("continue requires available capability and resource references")
+        elif self.next_question is not None or self.required_available_resource_refs:
+            raise ValueError("stop must not contain an executable follow-up question or resources")
         return self
 
 
@@ -421,6 +529,15 @@ def _planning_context(
         for hypothesis in session.hypotheses
         if hypothesis.hypothesis_id in active_hypothesis_ids
     ]
+    prior_decisions = [
+        item
+        for item in session.decisions[-3:]
+        if not (
+            not item.evidence_ids
+            and not item.evidence_assessments
+            and "accepted the caller's request" in item.rationale.casefold()
+        )
+    ]
     instruction = (
         "Use these persisted results to design a substantively informed next plan. "
         "Do not repeat an unchanged plan merely because the previous execution succeeded."
@@ -497,7 +614,7 @@ def _planning_context(
                     "next_research_question": item.next_research_question,
                     "unresolved_questions": item.unresolved_questions,
                 }
-                for item in session.decisions[-3:]
+                for item in prior_decisions
             ],
             "instruction": instruction,
         }
@@ -538,7 +655,11 @@ def _planning_context(
 def _interpretation_prompt_template() -> Any:
     return ChatPromptTemplate.from_messages(
         [
-            ("system", _INTERPRETATION_SYSTEM + " Return one hypothesis_reviews entry per active hypothesis ID, with either an assessment, concise rationale, and at least one allowed evidence_ref, or assessment=null with explicit unassessed_reason. Never leave evidence_refs empty for an assessment. A continue response also requires a structured finding or explicit insufficiency, an unresolved uncertainty, and an evidence-linked typed candidate. Set uncertainty_addressed to exactly one question from remaining_uncertainties. Mark each candidate data_scope accurately. Continue candidates must use available_dataset and list only exact resource names or columns from dataset_metadata; if extra data is needed, choose stop, add a blocked_follow_up with the missing prerequisite, and request it in next_context. If the available dataset is synthetic and a proposed question asks for real-world data, mark it blocked and request that source. Do not include a candidate for stop or revise."),
+            (
+                "system",
+                _INTERPRETATION_SYSTEM
+                + " Return one hypothesis_reviews entry per active hypothesis ID, with either an assessment, concise rationale, and at least one allowed evidence_ref, or assessment=null with explicit unassessed_reason. Never leave evidence_refs empty for an assessment. A continue response also requires a structured finding or explicit insufficiency, an unresolved uncertainty, and an evidence-linked typed candidate. Set uncertainty_addressed to exactly one question from remaining_uncertainties. Mark each candidate data_scope accurately. Continue candidates must use available_dataset and list only exact resource names or columns from dataset_metadata; if extra data is needed, choose stop, add a blocked_follow_up with the missing prerequisite, and request it in next_context. If the available dataset is synthetic and a proposed question asks for real-world data, mark it blocked and request that source. Do not include a candidate for stop or revise.",
+            ),
             (
                 "human",
                 "Return only the required structured fields. On repair, follow repair_feedback.instruction "
@@ -552,9 +673,24 @@ def _interpretation_prompt_template() -> Any:
 def _evidence_reference_map(evidence_ids: set[str]) -> dict[str, str]:
     """Give persisted evidence IDs short unique names for one model invocation."""
     return {
-        f"E{index}": evidence_id
-        for index, evidence_id in enumerate(sorted(evidence_ids), start=1)
+        f"E{index}": evidence_id for index, evidence_id in enumerate(sorted(evidence_ids), start=1)
     }
+
+
+def _flatten_numeric_metrics(value: Any, prefix: str = "") -> dict[str, int | float]:
+    """Expose persisted numeric leaves as exact, citeable metric ports."""
+    flattened: dict[str, int | float] = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            flattened.update(_flatten_numeric_metrics(child, path))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            path = f"{prefix}.{index}" if prefix else str(index)
+            flattened.update(_flatten_numeric_metrics(child, path))
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        flattened[prefix] = value
+    return flattened
 
 
 def _citation_reference_schema(
@@ -590,8 +726,13 @@ def _citation_reference_schema(
         rename_property(schema, "evidence_ids", "evidence_refs")
         rename_property(definitions["EvidenceAssessment"], "evidence_id", "evidence_ref")
         rename_property(definitions["HypothesisRevisionProposal"], "evidence_ids", "evidence_refs")
-        for name in ("InterpretationFinding", "InterpretationUncertainty", "InterpretationAssumption",
-                     "FollowUpCandidate", "HypothesisAssessmentProposal"):
+        for name in (
+            "InterpretationFinding",
+            "InterpretationUncertainty",
+            "InterpretationAssumption",
+            "FollowUpCandidate",
+            "HypothesisAssessmentProposal",
+        ):
             if name in definitions and "evidence_ids" in definitions[name].get("properties", {}):
                 rename_property(definitions[name], "evidence_ids", "evidence_refs")
     elif model is ResearchFinalSynthesis:
@@ -615,10 +756,18 @@ def _resolve_evidence_refs(refs: list[str], reference_map: dict[str, str]) -> li
 def _requires_external_dataset(question: str) -> bool:
     """Recognize explicit source-scope claims that cannot be answered by synthetic data."""
     text = " ".join(question.casefold().replace("_", " ").split())
-    return any(marker in text for marker in (
-        "real-world", "real world", "actual securities", "real market",
-        "market dataset", "external dataset", "another universe",
-    ))
+    return any(
+        marker in text
+        for marker in (
+            "real-world",
+            "real world",
+            "actual securities",
+            "real market",
+            "market dataset",
+            "external dataset",
+            "another universe",
+        )
+    )
 
 
 def _normalize_llm_interpretation(
@@ -638,22 +787,31 @@ def _normalize_llm_interpretation(
     unassessed = [item for item in reviews if item.assessment is None]
     covered = [item.hypothesis_id for item in reviews]
     if len(covered) != len(set(covered)) or set(covered) != active_hypothesis_ids:
-        raise ValueError("each active hypothesis must have exactly one assessment or explicit unassessed reason")
+        raise ValueError(
+            "each active hypothesis must have exactly one assessment or explicit unassessed reason"
+        )
 
     def resolve(refs: list[str]) -> list[str]:
         return _resolve_evidence_refs(refs, reference_map)
 
     if not set(compact.evidence_refs).issubset(reference_map):
         raise ValueError("interpretation cites unknown invocation-local evidence")
-    if not all(set(item.evidence_refs).issubset(reference_map) for item in (
-        *compact.established_findings, *compact.remaining_uncertainties,
-        *compact.follow_up_candidates, *compact.blocked_follow_ups,
-    )):
+    if not all(
+        set(item.evidence_refs).issubset(reference_map)
+        for item in (
+            *compact.established_findings,
+            *compact.remaining_uncertainties,
+            *compact.follow_up_candidates,
+            *compact.blocked_follow_ups,
+        )
+    ):
         raise ValueError("interpretation sub-record cites unknown invocation-local evidence")
     uncertainty_names = {item.question for item in compact.remaining_uncertainties}
+
     def link_uncertainty(candidate_text: str) -> str:
         if candidate_text in uncertainty_names:
             return candidate_text
+
         def terms(value: str) -> set[str]:
             words = set(re.findall(r"[a-z]{4,}", value.casefold().replace("-", " ")))
             normalized = set()
@@ -664,8 +822,11 @@ def _normalize_llm_interpretation(
                     word = "persist"
                 normalized.add(word.rstrip("s"))
             return normalized
+
         candidate_terms = terms(candidate_text)
-        matches = [(len(candidate_terms & terms(question)), question) for question in uncertainty_names]
+        matches = [
+            (len(candidate_terms & terms(question)), question) for question in uncertainty_names
+        ]
         if not matches:
             raise ValueError("follow-up has no declared unresolved question to address")
         best = max(score for score, _ in matches)
@@ -673,17 +834,21 @@ def _normalize_llm_interpretation(
         if len(winners) != 1:
             raise ValueError("follow-up does not uniquely match a declared unresolved question")
         return winners[0]
+
     candidate_uncertainties = {
         item.research_question: link_uncertainty(item.uncertainty_addressed)
         for item in compact.follow_up_candidates
     }
-    missing = sorted({
-            value for item in compact.follow_up_candidates
-            for value in item.required_data if available_data is not None and value not in available_data
-    })
+    missing = sorted(
+        {
+            value
+            for item in compact.follow_up_candidates
+            for value in item.required_data
+            if available_data is not None and value not in available_data
+        }
+    )
     if dataset_is_synthetic and any(
-        _requires_external_dataset(item.research_question)
-        for item in compact.follow_up_candidates
+        _requires_external_dataset(item.research_question) for item in compact.follow_up_candidates
     ):
         raise ValueError(
             "invalid follow-up: it asks for real-world/external data, but only synthetic data is available. "
@@ -693,49 +858,76 @@ def _normalize_llm_interpretation(
     if missing:
         raise ValueError(f"follow-up requires unavailable dataset resources/columns: {missing}")
 
-    findings = [InterpretationFinding(
-        claim=item.claim,
-        evidence_ids=resolve(item.evidence_refs),
-        metrics=item.metrics,
-        limitations=item.limitations,
-        nature=("qualified_interpretation" if item.nature == "direct_observation" and (
-            not item.metrics or item.claim not in {
-                f"Persisted metric {name} = {json.dumps(metric_value, sort_keys=True, allow_nan=False)}."
-                for name, metric_value in item.metrics.items()
-            }
-        ) else item.nature),
-    ) for item in compact.established_findings]
-    uncertainties = [InterpretationUncertainty(
-        question=item.question,
-        why_unresolved=item.why_unresolved,
-        evidence_ids=resolve(item.evidence_refs),
-        experiment_type=item.experiment_type,
-    ) for item in compact.remaining_uncertainties]
-    hypothesis_proposals = [HypothesisAssessmentProposal(
-        hypothesis_id=item.hypothesis_id,
-        assessment=item.assessment,
-        rationale=item.rationale,
-        evidence_ids=resolve(item.evidence_refs),
-    ) for item in assessments if item.unassessed_reason is None]
-    unassessed_proposals = [InterpretationUnassessedHypothesis(
-        hypothesis_id=item.hypothesis_id,
-        reason=item.unassessed_reason or item.rationale or "No assessment was supplied.",
-    ) for item in reviews if item.unassessed_reason is not None]
-    candidates = [FollowUpCandidate(
-        candidate_id=f"followup-{hashlib.sha256(item.research_question.encode('utf-8')).hexdigest()[:20]}",
-        research_question=item.research_question,
-        hypothesis_id=item.hypothesis_id,
-        uncertainty_addressed=candidate_uncertainties[item.research_question],
-        scientific_rationale=item.scientific_rationale,
-        expected_information_value="uncertain",
-        required_data=item.required_data,
-        evidence_ids=resolve(item.evidence_refs),
-    ) for item in compact.follow_up_candidates]
-    blocked = [BlockedFollowUp(
-        research_question=item.research_question,
-        reason=item.reason,
-        missing_prerequisites=item.missing_prerequisites,
-    ) for item in compact.blocked_follow_ups]
+    findings = [
+        InterpretationFinding(
+            claim=item.claim,
+            evidence_ids=resolve(item.evidence_refs),
+            metrics=item.metrics,
+            limitations=item.limitations,
+            nature=(
+                "qualified_interpretation"
+                if item.nature == "direct_observation"
+                and (
+                    not item.metrics
+                    or item.claim
+                    not in {
+                        f"Persisted metric {name} = {json.dumps(metric_value, sort_keys=True, allow_nan=False)}."
+                        for name, metric_value in item.metrics.items()
+                    }
+                )
+                else item.nature
+            ),
+        )
+        for item in compact.established_findings
+    ]
+    uncertainties = [
+        InterpretationUncertainty(
+            question=item.question,
+            why_unresolved=item.why_unresolved,
+            evidence_ids=resolve(item.evidence_refs),
+            experiment_type=item.experiment_type,
+        )
+        for item in compact.remaining_uncertainties
+    ]
+    hypothesis_proposals = [
+        HypothesisAssessmentProposal(
+            hypothesis_id=item.hypothesis_id,
+            assessment=item.assessment,
+            rationale=item.rationale,
+            evidence_ids=resolve(item.evidence_refs),
+        )
+        for item in assessments
+        if item.unassessed_reason is None
+    ]
+    unassessed_proposals = [
+        InterpretationUnassessedHypothesis(
+            hypothesis_id=item.hypothesis_id,
+            reason=item.unassessed_reason or item.rationale or "No assessment was supplied.",
+        )
+        for item in reviews
+        if item.unassessed_reason is not None
+    ]
+    candidates = [
+        FollowUpCandidate(
+            candidate_id=f"followup-{hashlib.sha256(item.research_question.encode('utf-8')).hexdigest()[:20]}",
+            research_question=item.research_question,
+            hypothesis_id=item.hypothesis_id,
+            uncertainty_addressed=candidate_uncertainties[item.research_question],
+            scientific_rationale=item.scientific_rationale,
+            expected_information_value="uncertain",
+            required_data=item.required_data,
+            evidence_ids=resolve(item.evidence_refs),
+        )
+        for item in compact.follow_up_candidates
+    ]
+    blocked = [
+        BlockedFollowUp(
+            research_question=item.research_question,
+            reason=item.reason,
+            missing_prerequisites=item.missing_prerequisites,
+        )
+        for item in compact.blocked_follow_ups
+    ]
     return ResearchInterpretation(
         decision=compact.decision,
         rationale=compact.rationale,
@@ -743,11 +935,14 @@ def _normalize_llm_interpretation(
         unresolved_questions=[item.question for item in uncertainties],
         next_research_question=compact.next_research_question,
         next_context=compact.next_context,
-        evidence_assessments=[EvidenceAssessment(
-            evidence_id=reference_map[item.evidence_ref],
-            assessment=item.assessment,
-            rationale=item.rationale,
-        ) for item in compact.evidence_assessments],
+        evidence_assessments=[
+            EvidenceAssessment(
+                evidence_id=reference_map[item.evidence_ref],
+                assessment=item.assessment,
+                rationale=item.rationale,
+            )
+            for item in compact.evidence_assessments
+        ],
         established_findings=findings,
         remaining_uncertainties=uncertainties,
         hypothesis_assessments=hypothesis_proposals,
@@ -767,8 +962,15 @@ def _model_evidence_packet(
     """Replace persisted evidence IDs in prompt data with invocation-local labels."""
     reverse = {evidence_id: reference for reference, evidence_id in reference_map.items()}
     non_evidence_identifiers = {
-        "experiment_id", "originating_experiment_id", "plan_id", "decision_id",
-        "action_id", "artifact_id", "dataset_id", "dataset_ids", "persisted_evidence_ids",
+        "experiment_id",
+        "originating_experiment_id",
+        "plan_id",
+        "decision_id",
+        "action_id",
+        "artifact_id",
+        "dataset_id",
+        "dataset_ids",
+        "persisted_evidence_ids",
     }
     if not preserve_hypothesis_ids:
         non_evidence_identifiers.update({"hypothesis_id", "hypothesis_ids"})
@@ -783,9 +985,7 @@ def _model_evidence_packet(
                 result["evidence_ref"] = reverse[item]
             elif key.endswith("evidence_ids") and isinstance(item, list):
                 reference_key = key.removesuffix("_ids") + "_refs"
-                result[reference_key] = [
-                    reverse.get(entry, "INVALID_REFERENCE") for entry in item
-                ]
+                result[reference_key] = [reverse.get(entry, "INVALID_REFERENCE") for entry in item]
             elif key in {"allowed_ids", "received_ids"} and isinstance(item, list):
                 result[key.removesuffix("_ids") + "_refs"] = [
                     reverse.get(entry, "INVALID_REFERENCE") for entry in item
@@ -805,45 +1005,92 @@ def _model_evidence_packet(
     return value
 
 
-def _evidence_catalog(evidence: list[dict[str, Any]], reference_map: dict[str, str]) -> list[dict[str, Any]]:
+def _evidence_catalog(
+    evidence: list[dict[str, Any]], reference_map: dict[str, str]
+) -> list[dict[str, Any]]:
     reverse = {evidence_id: reference for reference, evidence_id in reference_map.items()}
     return [
-        {"evidence_ref": reverse[item["evidence_id"]], **{
-            key: value for key, value in item.items() if key != "evidence_id"
-        }}
-        for item in evidence if item.get("evidence_id") in reverse
+        {
+            "evidence_ref": reverse[item["evidence_id"]],
+            **{key: value for key, value in item.items() if key != "evidence_id"},
+        }
+        for item in evidence
+        if item.get("evidence_id") in reverse
     ]
 
 
-def _resolve_interpretation_refs(
-    parsed: Any, reference_map: dict[str, str]
-) -> Any:
+def _resolve_interpretation_refs(parsed: Any, reference_map: dict[str, str]) -> Any:
     if isinstance(parsed, ResearchInterpretation):
-        return parsed.model_copy(update={
-            "evidence_ids": _resolve_evidence_refs(parsed.evidence_ids, reference_map)
-            if set(parsed.evidence_ids).issubset(reference_map) else parsed.evidence_ids,
-            "evidence_assessments": [
-                item.model_copy(update={
-                    "evidence_id": reference_map[item.evidence_id]
-                    if item.evidence_id in reference_map else item.evidence_id
-                })
-                for item in parsed.evidence_assessments
-            ],
-            "hypothesis_revision": (
-                parsed.hypothesis_revision.model_copy(update={
-                    "evidence_ids": _resolve_evidence_refs(
-                        parsed.hypothesis_revision.evidence_ids, reference_map
+        return parsed.model_copy(
+            update={
+                "evidence_ids": _resolve_evidence_refs(parsed.evidence_ids, reference_map)
+                if set(parsed.evidence_ids).issubset(reference_map)
+                else parsed.evidence_ids,
+                "evidence_assessments": [
+                    item.model_copy(
+                        update={
+                            "evidence_id": reference_map[item.evidence_id]
+                            if item.evidence_id in reference_map
+                            else item.evidence_id
+                        }
                     )
-                    if set(parsed.hypothesis_revision.evidence_ids).issubset(reference_map)
-                    else parsed.hypothesis_revision.evidence_ids
-                }) if parsed.hypothesis_revision else None
-            ),
-            "established_findings": [item.model_copy(update={"evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)}) for item in parsed.established_findings],
-            "remaining_uncertainties": [item.model_copy(update={"evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)}) for item in parsed.remaining_uncertainties],
-            "hypothesis_assessments": [item.model_copy(update={"evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)}) for item in parsed.hypothesis_assessments],
-            "assumptions": [item.model_copy(update={"evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)}) for item in parsed.assumptions],
-            "follow_up_candidates": [item.model_copy(update={"evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)}) for item in parsed.follow_up_candidates],
-        })
+                    for item in parsed.evidence_assessments
+                ],
+                "hypothesis_revision": (
+                    parsed.hypothesis_revision.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(
+                                parsed.hypothesis_revision.evidence_ids, reference_map
+                            )
+                            if set(parsed.hypothesis_revision.evidence_ids).issubset(reference_map)
+                            else parsed.hypothesis_revision.evidence_ids
+                        }
+                    )
+                    if parsed.hypothesis_revision
+                    else None
+                ),
+                "established_findings": [
+                    item.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)
+                        }
+                    )
+                    for item in parsed.established_findings
+                ],
+                "remaining_uncertainties": [
+                    item.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)
+                        }
+                    )
+                    for item in parsed.remaining_uncertainties
+                ],
+                "hypothesis_assessments": [
+                    item.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)
+                        }
+                    )
+                    for item in parsed.hypothesis_assessments
+                ],
+                "assumptions": [
+                    item.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)
+                        }
+                    )
+                    for item in parsed.assumptions
+                ],
+                "follow_up_candidates": [
+                    item.model_copy(
+                        update={
+                            "evidence_ids": _resolve_evidence_refs(item.evidence_ids, reference_map)
+                        }
+                    )
+                    for item in parsed.follow_up_candidates
+                ],
+            }
+        )
     if not isinstance(parsed, dict) or "evidence_refs" not in parsed:
         raise ValueError("model interpretation must return evidence_refs")
     normalized = dict(parsed)
@@ -860,14 +1107,19 @@ def _resolve_interpretation_refs(
         assessments.append(assessment)
     normalized["evidence_assessments"] = assessments
     for field_name in (
-        "established_findings", "remaining_uncertainties", "hypothesis_assessments",
-        "assumptions", "follow_up_candidates",
+        "established_findings",
+        "remaining_uncertainties",
+        "hypothesis_assessments",
+        "assumptions",
+        "follow_up_candidates",
     ):
         items = []
         for item in normalized.get(field_name, []):
             item = dict(item)
             if "evidence_refs" in item:
-                item["evidence_ids"] = _resolve_evidence_refs(item.pop("evidence_refs"), reference_map)
+                item["evidence_ids"] = _resolve_evidence_refs(
+                    item.pop("evidence_refs"), reference_map
+                )
             items.append(item)
         normalized[field_name] = items
     revision = normalized.get("hypothesis_revision")
@@ -896,6 +1148,9 @@ def _validate_interpretation_intelligence(
         """Find a named metric in persisted flat or per-step result mappings."""
         if not isinstance(value, Mapping):
             return []
+        if "." in name:
+            resolved = metric_value_at_path(value, name)
+            return [] if resolved is None else [resolved]
         found = [value[name]] if name in value else []
         for child in value.values():
             if isinstance(child, Mapping):
@@ -904,14 +1159,18 @@ def _validate_interpretation_intelligence(
 
     for finding in interpretation.established_findings:
         if not set(finding.evidence_ids).issubset(allowed):
-            errors.append(f"finding {finding.claim!r} cites evidence outside the current experiment")
+            errors.append(
+                f"finding {finding.claim!r} cites evidence outside the current experiment"
+            )
             continue
         for metric_name, metric_value in finding.metrics.items():
             if not any(
                 metric_value in metric_values(allowed[evidence_id].get("metrics", {}), metric_name)
                 for evidence_id in finding.evidence_ids
             ):
-                errors.append(f"finding metric {metric_name!r} is absent or differs from cited persisted metrics")
+                errors.append(
+                    f"finding metric {metric_name!r} is absent or differs from cited persisted metrics"
+                )
     for uncertainty in interpretation.remaining_uncertainties:
         if not set(uncertainty.evidence_ids).issubset(allowed):
             errors.append(f"uncertainty {uncertainty.question!r} cites unknown current evidence")
@@ -924,7 +1183,9 @@ def _validate_interpretation_intelligence(
         if update.hypothesis_id not in known_hypothesis_ids:
             errors.append(f"unknown hypothesis ID {update.hypothesis_id!r}")
         if not set(update.evidence_ids).issubset(allowed):
-            errors.append(f"hypothesis assessment for {update.hypothesis_id!r} cites unknown evidence")
+            errors.append(
+                f"hypothesis assessment for {update.hypothesis_id!r} cites unknown evidence"
+            )
         if update.assessment != "untested" and not update.evidence_ids:
             errors.append(f"hypothesis assessment {update.hypothesis_id!r} requires evidence")
     for unassessed in interpretation.unassessed_hypotheses:
@@ -967,7 +1228,9 @@ def _qualify_grounded_metric_paraphrases(
         metrics = finding.get("metrics")
         metric_values = metrics if isinstance(metrics, dict) else {}
         references = finding.get("evidence_refs", finding.get("evidence_ids", []))
-        cited_ids = [reference_map.get(ref) for ref in references] if isinstance(references, list) else []
+        cited_ids = (
+            [reference_map.get(ref) for ref in references] if isinstance(references, list) else []
+        )
         exact_claims = {
             f"Persisted metric {name} = {json.dumps(value, sort_keys=True, allow_nan=False)}."
             for name, value in metric_values.items()
@@ -1016,13 +1279,18 @@ def _inherit_interpretation_level_citations(parsed: Any) -> Any:
 
 def _resolve_synthesis_refs(parsed: Any, reference_map: dict[str, str]) -> Any:
     if isinstance(parsed, ResearchFinalSynthesis):
-        return parsed.model_copy(update={
-            name: _resolve_evidence_refs(getattr(parsed, name), reference_map)
-            if set(getattr(parsed, name)).issubset(reference_map) else getattr(parsed, name)
-            for name in (
-                "evidence_ids", "supporting_evidence_ids", "contradicting_evidence_ids"
-            )
-        })
+        return parsed.model_copy(
+            update={
+                name: _resolve_evidence_refs(getattr(parsed, name), reference_map)
+                if set(getattr(parsed, name)).issubset(reference_map)
+                else getattr(parsed, name)
+                for name in (
+                    "evidence_ids",
+                    "supporting_evidence_ids",
+                    "contradicting_evidence_ids",
+                )
+            }
+        )
     if not isinstance(parsed, dict) or "evidence_refs" not in parsed:
         raise ValueError("model synthesis must return evidence_refs")
     normalized = dict(parsed)
@@ -1036,9 +1304,7 @@ def _resolve_synthesis_refs(parsed: Any, reference_map: dict[str, str]) -> Any:
     return normalized
 
 
-def _interpretation_runnable(
-    model: Any, allowed_refs: set[str] | None = None
-) -> tuple[Any, Any]:
+def _interpretation_runnable(model: Any, allowed_refs: set[str] | None = None) -> tuple[Any, Any]:
     schema = LLMResearchInterpretation.model_json_schema()
     if allowed_refs is not None:
         for definition in [schema, *schema.get("$defs", {}).values()]:
@@ -1056,6 +1322,38 @@ def _interpretation_runnable(
     return prompt | structured, prompt
 
 
+def _schema_reference_enums(schema: dict[str, Any], fields: set[str], values: list[str]) -> dict[str, Any]:
+    """Constrain selected provider string fields to this invocation's trusted catalog."""
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            properties = value.get("properties", {})
+            for name, field_schema in properties.items():
+                if name in fields:
+                    if field_schema.get("type") == "array":
+                        field_schema.setdefault("items", {})["enum"] = values
+                    else:
+                        field_schema["enum"] = values
+                visit(field_schema)
+            for key, child in value.items():
+                if key != "properties":
+                    visit(child)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+    visit(schema)
+    return schema
+
+
+def _groq_parsed(response: Any) -> Any:
+    if isinstance(response, dict) and set(response) == {"raw", "parsed", "parsing_error"}:
+        if response["parsing_error"] is not None:
+            raise ValueError(str(response["parsing_error"]))
+        if response["parsed"] is None:
+            raise ValueError("provider returned no parsed structured output")
+        response = response["parsed"]
+    return response.model_dump(mode="json") if isinstance(response, BaseModel) else response
+
+
 def _planning_research_state(session: ResearchSessionRecord) -> ResearchState:
     """Classify the last persisted result for prompt selection, never as scientific proof."""
     if not session.experiments:
@@ -1065,9 +1363,7 @@ def _planning_research_state(session: ResearchSessionRecord) -> ResearchState:
         return "execution_failure"
     decisions = [item for item in session.decisions if item.origin == "interpretation"]
     if decisions:
-        assessments = [
-            item.assessment for item in decisions[-1].evidence_assessments
-        ]
+        assessments = [item.assessment for item in decisions[-1].evidence_assessments]
         if "contradicts" in assessments:
             return "contradictory"
         if assessments and all(item == "inconclusive" for item in assessments):
@@ -1075,7 +1371,8 @@ def _planning_research_state(session: ResearchSessionRecord) -> ResearchState:
         if "supports" in assessments:
             return "successful"
     evidence = [
-        item for item in session.evidence
+        item
+        for item in session.evidence
         if item.originating_experiment_id == experiment.experiment_id
     ]
     if any(item.stance == "contradicts" for item in evidence):
@@ -1215,9 +1512,7 @@ def _record_interpretation_decision(
     return action_id, session
 
 
-def _plan_signature(
-    plan: ExperimentPlan, execution_context: ExecutionContext | None = None
-) -> str:
+def _plan_signature(plan: ExperimentPlan, execution_context: ExecutionContext | None = None) -> str:
     """Canonicalize DAG IDs and execution-context defaults for duplicate detection."""
     canonical_ids = {step.step_id: f"step_{index}" for index, step in enumerate(plan.steps)}
     context_defaults = {}
@@ -1251,12 +1546,15 @@ def _plan_signature(
         "steps": [
             {
                 "operation": step.operation,
-                "inputs": normalize({
-                    key: value for key, value in step.inputs.items()
-                    if key not in context_defaults
-                    or context_defaults[key] is None
-                    or value != context_defaults[key]
-                }),
+                "inputs": normalize(
+                    {
+                        key: value
+                        for key, value in step.inputs.items()
+                        if key not in context_defaults
+                        or context_defaults[key] is None
+                        or value != context_defaults[key]
+                    }
+                ),
                 "depends_on": sorted(canonical_ids.get(item, item) for item in step.depends_on),
                 "condition": normalize(step.condition),
             }
@@ -1281,8 +1579,7 @@ def _build_hypothesis_revision(
         raise InterpretationError("a hypothesis revision requires exactly one active hypothesis")
     session = service.lifecycle.get(session_id)
     parent = next(
-        (item for item in session.hypotheses
-         if item.hypothesis_id == active_hypothesis_ids[0]),
+        (item for item in session.hypotheses if item.hypothesis_id == active_hypothesis_ids[0]),
         None,
     )
     if parent is None:
@@ -1317,10 +1614,21 @@ def _final_synthesis_packet(
     experiment structure, lineage, decisions, and exact citation IDs remain available.
     """
     hypothesis_fields = (
-        "hypothesis_id", "statement", "status", "economic_mechanism", "prediction",
-        "assumptions", "falsification_criteria", "horizon", "universe",
-        "revision_number", "parent_hypothesis_id", "revision_rationale",
-        "revision_evidence_ids", "supporting_evidence_ids", "contradicting_evidence_ids",
+        "hypothesis_id",
+        "statement",
+        "status",
+        "economic_mechanism",
+        "prediction",
+        "assumptions",
+        "falsification_criteria",
+        "horizon",
+        "universe",
+        "revision_number",
+        "parent_hypothesis_id",
+        "revision_rationale",
+        "revision_evidence_ids",
+        "supporting_evidence_ids",
+        "contradicting_evidence_ids",
     )
     experiment_records = []
     for experiment in session.experiments:
@@ -1372,8 +1680,7 @@ def _final_synthesis_packet(
             "rationale": item.rationale,
             "evidence_ids": item.evidence_ids,
             "evidence_assessments": [
-                assessment.model_dump(mode="json")
-                for assessment in item.evidence_assessments
+                assessment.model_dump(mode="json") for assessment in item.evidence_assessments
             ],
             "next_research_question": item.next_research_question,
             "unresolved_questions": item.unresolved_questions,
@@ -1384,12 +1691,10 @@ def _final_synthesis_packet(
         "persisted_evidence_ids": sorted(item.evidence_id for item in session.evidence),
         "objective": session.objective,
         "original_hypothesis": {
-            key: getattr(original_hypothesis, key)
-            for key in hypothesis_fields
+            key: getattr(original_hypothesis, key) for key in hypothesis_fields
         },
         "hypotheses_and_lineage": [
-            {key: getattr(item, key) for key in hypothesis_fields}
-            for item in session.hypotheses
+            {key: getattr(item, key) for key in hypothesis_fields} for item in session.hypotheses
         ],
         "experiments_chronological": experiment_records,
         "evidence": evidence_records,
@@ -1408,6 +1713,7 @@ def _finalize_research(
     lifecycle_status: Literal["completed", "stopped", "failed"],
     synthesis_trace: dict[str, Any] | None = None,
     config: RunnableConfig | None = None,
+    use_accepted_interpretation: bool = False,
 ) -> ResearchSessionRecord:
     """Synthesize from the durable record graph, then atomically persist report and terminal state."""
     if synthesis_trace is not None:
@@ -1436,7 +1742,99 @@ def _finalize_research(
     )
     synthesis: ResearchFinalSynthesis
     workflow_error = state.get("error", "") if state.get("status") == "failed" else ""
-    if workflow_error:
+    if use_accepted_interpretation:
+        accepted = [
+            decision
+            for decision in session.decisions
+            if decision.origin == "interpretation" and decision.status == "accepted"
+        ]
+        latest = max(accepted, key=lambda item: item.graph_iteration, default=None)
+        if (
+            latest is not None
+            and isinstance(latest.interpretation_payload, dict)
+            and (
+                not session.scientific_interpretations
+                or latest.graph_iteration >= session.scientific_interpretations[-1].graph_iteration
+            )
+        ):
+            assessments = latest.evidence_assessments
+            uncertainty = list(latest.unresolved_questions)
+            if latest.next_research_question and latest.decision != "stop":
+                uncertainty.append(
+                    f"Unresolved follow-up proposed: {latest.next_research_question}"
+                )
+            synthesis = ResearchFinalSynthesis(
+                verdict="inconclusive",
+                summary=(
+                    f"Accepted model interpretation ({latest.decision}): {latest.rationale} "
+                    f"Session ended with: {reason}"
+                ),
+                economic_viability="not_evaluated",
+                evidence_ids=sorted(evidence_ids),
+                supporting_evidence_ids=sorted(
+                    {item.evidence_id for item in assessments if item.assessment == "supports"}
+                ),
+                contradicting_evidence_ids=sorted(
+                    {item.evidence_id for item in assessments if item.assessment == "contradicts"}
+                ),
+                limitations=[
+                    "This summary restates the last accepted model interpretation; its prose is not independently verified.",
+                    "The final verdict is inconclusive; no additional model synthesis was requested.",
+                ]
+                + (
+                    [f"Workflow stopped after an error: {workflow_error[:800]}"]
+                    if workflow_error
+                    else []
+                ),
+                uncertainty=uncertainty
+                or ["Further evidence is required to resolve the research question."],
+            )
+            if synthesis_trace is not None:
+                synthesis_trace.update(
+                    {"status": "deterministic_from_accepted_interpretation", "model_invoked": False}
+                )
+        elif session.scientific_interpretations:
+            accepted_interpretation = session.scientific_interpretations[-1]
+            claims = [item.get("claim", "") for item in accepted_interpretation.findings if item.get("claim")]
+            summary = (
+                "Accepted scientific interpretation was persisted before research strategy. "
+                + (" ".join(claims) if claims else "No finding was accepted from the available evidence.")
+                + f" Session ended with: {reason}"
+            )
+            synthesis = ResearchFinalSynthesis(
+                verdict="inconclusive",
+                summary=summary[:8000],
+                economic_viability="not_evaluated",
+                evidence_ids=sorted(accepted_interpretation.evidence_ids),
+                limitations=list(dict.fromkeys([
+                    *accepted_interpretation.limitations,
+                    "Research strategy did not produce an accepted decision; no follow-up is inferred.",
+                    "This summary reflects the accepted interpretation and is not an independent scientific review.",
+                ])) or ["No accepted research strategy was available."],
+                uncertainty=[item.get("question", "") for item in accepted_interpretation.uncertainties] or ["No accepted strategy decision was available."],
+            )
+            if synthesis_trace is not None:
+                synthesis_trace.update({"status": "deterministic_from_persisted_scientific_interpretation", "model_invoked": False})
+        else:
+            synthesis = ResearchFinalSynthesis(
+                verdict="inconclusive",
+                summary=(
+                    "No accepted evidence interpretation was available. Persisted experiments and evidence are retained without a stronger scientific conclusion. "
+                    f"Session ended with: {reason}"
+                ),
+                economic_viability="not_evaluated",
+                evidence_ids=sorted(evidence_ids),
+                limitations=["No accepted model interpretation was available for final synthesis."],
+                uncertainty=["Human review of persisted evidence is required."],
+            )
+            if synthesis_trace is not None:
+                synthesis_trace.update(
+                    {
+                        "status": "deterministic_fallback_without_interpretation",
+                        "model_invoked": False,
+                    }
+                )
+    elif workflow_error:
         if synthesis_trace is not None:
             synthesis_trace["status"] = "fallback_after_workflow_failure"
             synthesis_trace["failure"] = workflow_error
@@ -1506,7 +1904,9 @@ def _finalize_research(
                         ),
                         "packet": json.dumps(
                             _model_evidence_packet(outcome_packet, reference_map),
-                            sort_keys=True, ensure_ascii=False, allow_nan=False,
+                            sort_keys=True,
+                            ensure_ascii=False,
+                            allow_nan=False,
                         ),
                     },
                     config=child_trace_config(
@@ -1523,24 +1923,35 @@ def _finalize_research(
                 )
                 if synthesis_trace is not None:
                     messages = prompt.format_messages(**prompt_inputs)
-                    synthesis_trace["attempts"].append({
-                        "prompt_messages": [
-                            {"role": message.type, "content": str(message.content)}
-                            for message in messages
-                        ],
-                        "prompt_character_count": sum(
-                            len(str(message.content)) for message in messages
-                        ),
-                        "response": _structured_output_trace(response),
-                    })
-                if not isinstance(response, dict) or set(response) != {"raw", "parsed", "parsing_error"}:
-                    raise InterpretationError("final synthesizer returned an invalid structured response")
+                    synthesis_trace["attempts"].append(
+                        {
+                            "prompt_messages": [
+                                {"role": message.type, "content": str(message.content)}
+                                for message in messages
+                            ],
+                            "prompt_character_count": sum(
+                                len(str(message.content)) for message in messages
+                            ),
+                            "response": _structured_output_trace(response),
+                        }
+                    )
+                if not isinstance(response, dict) or set(response) != {
+                    "raw",
+                    "parsed",
+                    "parsing_error",
+                }:
+                    raise InterpretationError(
+                        "final synthesizer returned an invalid structured response"
+                    )
                 if response["parsing_error"] is not None:
-                    raise InterpretationError(f"final synthesis parsing failed: {response['parsing_error']}")
+                    raise InterpretationError(
+                        f"final synthesis parsing failed: {response['parsing_error']}"
+                    )
                 parsed = response["parsed"]
                 synthesis = ResearchFinalSynthesis.model_validate(
                     _resolve_synthesis_refs(parsed, reference_map)
-                    if isinstance(parsed, dict) else _resolve_synthesis_refs(parsed, reference_map)
+                    if isinstance(parsed, dict)
+                    else _resolve_synthesis_refs(parsed, reference_map)
                 )
                 all_citations = set(
                     synthesis.evidence_ids
@@ -1549,13 +1960,16 @@ def _finalize_research(
                 )
                 citations_valid = all_citations.issubset(evidence_ids)
                 has_session_citation = bool(synthesis.evidence_ids) or not evidence_ids
-                no_evidence_verdict_valid = bool(evidence_ids) or synthesis.verdict == "inconclusive"
-                unsupported_significance = (
-                    _claims_statistical_significance(synthesis.model_dump(mode="json"))
-                    and not _contains_inferential_result(outcome_packet["evidence"])
+                no_evidence_verdict_valid = (
+                    bool(evidence_ids) or synthesis.verdict == "inconclusive"
                 )
+                unsupported_significance = _claims_statistical_significance(
+                    synthesis.model_dump(mode="json")
+                ) and not _contains_inferential_result(outcome_packet["evidence"])
                 if (
-                    citations_valid and has_session_citation and no_evidence_verdict_valid
+                    citations_valid
+                    and has_session_citation
+                    and no_evidence_verdict_valid
                     and not unsupported_significance
                 ):
                     if synthesis_trace is not None:
@@ -1574,29 +1988,40 @@ def _finalize_research(
                             + (
                                 " Do not claim statistical significance: no persisted p-value or "
                                 "confidence interval is present."
-                                if unsupported_significance else ""
+                                if unsupported_significance
+                                else ""
                             )
                         ),
                     }
                     continue
                 if not citations_valid:
-                    raise InterpretationError("final synthesis cited evidence outside persisted session")
+                    raise InterpretationError(
+                        "final synthesis cited evidence outside persisted session"
+                    )
                 if not has_session_citation:
                     raise InterpretationError("final synthesis must cite persisted evidence IDs")
                 if unsupported_significance:
                     raise InterpretationError(
                         "final synthesis claimed significance without persisted inferential results"
                     )
-                raise InterpretationError("a session without evidence must have an inconclusive verdict")
-            if not any("cost" in item.casefold() or "transaction" in item.casefold()
-                       for item in operation_ids):
+                raise InterpretationError(
+                    "a session without evidence must have an inconclusive verdict"
+                )
+            if not any(
+                "cost" in item.casefold() or "transaction" in item.casefold()
+                for item in operation_ids
+            ):
                 synthesis = synthesis.model_copy(
                     update={
                         "economic_viability": "not_evaluated",
-                        "limitations": list(dict.fromkeys([
-                            *synthesis.limitations,
-                            "Economic viability was not evaluated by a trusted cost/transaction operation.",
-                        ])),
+                        "limitations": list(
+                            dict.fromkeys(
+                                [
+                                    *synthesis.limitations,
+                                    "Economic viability was not evaluated by a trusted cost/transaction operation.",
+                                ]
+                            )
+                        ),
                     }
                 )
         except Exception as exc:
@@ -1617,10 +2042,7 @@ def _finalize_research(
                 ],
                 uncertainty=["The persisted results require human review and interpretation."],
             )
-    revision_ids = [
-        item.hypothesis_id for item in session.hypotheses
-        if item.revision_number > 1
-    ]
+    revision_ids = [item.hypothesis_id for item in session.hypotheses if item.revision_number > 1]
     synthetic_limitations = [
         "All empirical results in this session use deterministic synthetic data and do not establish Indian equity market behavior."
         for dataset in session.dataset_references
@@ -1630,27 +2052,31 @@ def _finalize_research(
         original_hypothesis_id=original_ids[0],
         hypothesis_revision_ids=revision_ids,
         experiment_ids=[item.experiment_id for item in session.experiments],
-        evidence_ids=sorted(set(
-            synthesis.evidence_ids + synthesis.supporting_evidence_ids
-            + synthesis.contradicting_evidence_ids
-        )),
+        evidence_ids=sorted(
+            set(
+                synthesis.evidence_ids
+                + synthesis.supporting_evidence_ids
+                + synthesis.contradicting_evidence_ids
+            )
+        ),
         supporting_evidence_ids=synthesis.supporting_evidence_ids,
         contradicting_evidence_ids=synthesis.contradicting_evidence_ids,
         verdict=synthesis.verdict,
         summary=synthesis.summary,
         economic_viability=synthesis.economic_viability,
-        limitations=list(dict.fromkeys([
-            *session.limitations, *synthesis.limitations, *synthetic_limitations
-        ])) or [
+        limitations=list(
+            dict.fromkeys([*session.limitations, *synthesis.limitations, *synthetic_limitations])
+        )
+        or [
             "Dataset provenance, statistical calibration, and economic validity are not established."
         ],
         uncertainty=list(dict.fromkeys([*session.uncertainties, *synthesis.uncertainty])),
         stopping_reason=reason,
     )
-    terminal = session.lifecycle_status if session.lifecycle_status != "active" else lifecycle_status
-    return service.lifecycle.finalize(
-        state["session_id"], report, lifecycle_status=terminal
+    terminal = (
+        session.lifecycle_status if session.lifecycle_status != "active" else lifecycle_status
     )
+    return service.lifecycle.finalize(state["session_id"], report, lifecycle_status=terminal)
 
 
 def _knowledge_update_from_interpretation(
@@ -1676,82 +2102,177 @@ def _knowledge_update_from_interpretation(
     for hypothesis in session.hypotheses:
         prior = existing.get(hypothesis.hypothesis_id)
         update = assessments.get(hypothesis.hypothesis_id)
-        hypotheses.append(ResearchHypothesisKnowledge(
-            hypothesis_id=hypothesis.hypothesis_id,
-            statement=hypothesis.statement,
-            assessment=update.assessment if update else (prior.assessment if prior else "untested"),
-            assessment_evidence_ids=list(dict.fromkeys([
-                *(prior.assessment_evidence_ids if prior else []), *(update.evidence_ids if update else [])
-            ])),
-            assessment_rationale=update.rationale if update else (prior.assessment_rationale if prior else None),
-            assessment_history=prior.assessment_history if prior else [],
-            supporting_evidence_ids=list(dict.fromkeys([
-                *(prior.supporting_evidence_ids if prior else []), *hypothesis.supporting_evidence_ids,
-                *([evidence_id for evidence_id in update.evidence_ids
-                   if any(item.evidence_id == evidence_id and item.stance == "supports" for item in session.evidence)] if update else []),
-            ])),
-            contradicting_evidence_ids=list(dict.fromkeys([
-                *(prior.contradicting_evidence_ids if prior else []), *hypothesis.contradicting_evidence_ids,
-                *([evidence_id for evidence_id in update.evidence_ids
-                   if any(item.evidence_id == evidence_id and item.stance == "contradicts" for item in session.evidence)] if update else []),
-            ])),
-            unresolved_questions=list(dict.fromkeys([
-                *(prior.unresolved_questions if prior else []),
-                *( [item.question for item in interpretation.remaining_uncertainties] if update else []),
-            ])),
-        ))
-    findings = [ResearchFinding(
-        finding_id=stable_id("finding", {
-            "claim": item.claim, "evidence_ids": item.evidence_ids, "metrics": item.metrics,
-        }),
-        claim=item.claim, evidence_ids=item.evidence_ids, metrics=item.metrics,
-        limitations=item.limitations, nature=item.nature,
-    ) for item in interpretation.established_findings]
-    questions = [ResearchQuestion(
-        # Preserve the original ungrounded question snapshot; an evidence-linked occurrence is
-        # a distinct append-only knowledge record and must not collide with it.
-        question_id=stable_id("question", {
-            "question": item.question, "evidence_ids": sorted(item.evidence_ids),
-        }), question=item.question,
-        status="unresolved", evidence_ids=item.evidence_ids,
-        what_would_address=item.experiment_type,
-    ) for item in interpretation.remaining_uncertainties]
-    assumptions = [ResearchAssumption(
-        assumption_id=item.assumption_id, statement=item.statement, status=item.status,
-        evidence_ids=item.evidence_ids,
-    ) for item in interpretation.assumptions]
-    blocked = [BlockedExperimentProposal(
-        proposal_id=stable_id("blocked", {
-            "question": item.research_question, "reason": item.reason,
-            "missing": item.missing_prerequisites,
-        }), research_question=item.research_question, reason=item.reason,
-        missing_prerequisites=item.missing_prerequisites,
-        retry_conditions=item.retry_conditions,
-    ) for item in interpretation.blocked_follow_ups]
+        hypotheses.append(
+            ResearchHypothesisKnowledge(
+                hypothesis_id=hypothesis.hypothesis_id,
+                statement=hypothesis.statement,
+                assessment=update.assessment
+                if update
+                else (prior.assessment if prior else "untested"),
+                assessment_evidence_ids=list(
+                    dict.fromkeys(
+                        [
+                            *(prior.assessment_evidence_ids if prior else []),
+                            *(update.evidence_ids if update else []),
+                        ]
+                    )
+                ),
+                assessment_rationale=update.rationale
+                if update
+                else (prior.assessment_rationale if prior else None),
+                assessment_history=prior.assessment_history if prior else [],
+                supporting_evidence_ids=list(
+                    dict.fromkeys(
+                        [
+                            *(prior.supporting_evidence_ids if prior else []),
+                            *hypothesis.supporting_evidence_ids,
+                            *(
+                                [
+                                    evidence_id
+                                    for evidence_id in update.evidence_ids
+                                    if any(
+                                        item.evidence_id == evidence_id
+                                        and item.stance == "supports"
+                                        for item in session.evidence
+                                    )
+                                ]
+                                if update
+                                else []
+                            ),
+                        ]
+                    )
+                ),
+                contradicting_evidence_ids=list(
+                    dict.fromkeys(
+                        [
+                            *(prior.contradicting_evidence_ids if prior else []),
+                            *hypothesis.contradicting_evidence_ids,
+                            *(
+                                [
+                                    evidence_id
+                                    for evidence_id in update.evidence_ids
+                                    if any(
+                                        item.evidence_id == evidence_id
+                                        and item.stance == "contradicts"
+                                        for item in session.evidence
+                                    )
+                                ]
+                                if update
+                                else []
+                            ),
+                        ]
+                    )
+                ),
+                unresolved_questions=list(
+                    dict.fromkeys(
+                        [
+                            *(prior.unresolved_questions if prior else []),
+                            *(
+                                [item.question for item in interpretation.remaining_uncertainties]
+                                if update
+                                else []
+                            ),
+                        ]
+                    )
+                ),
+            )
+        )
+    findings = [
+        ResearchFinding(
+            finding_id=stable_id(
+                "finding",
+                {
+                    "claim": item.claim,
+                    "evidence_ids": item.evidence_ids,
+                    "metrics": item.metrics,
+                },
+            ),
+            claim=item.claim,
+            evidence_ids=item.evidence_ids,
+            metrics=item.metrics,
+            limitations=item.limitations,
+            nature=item.nature,
+        )
+        for item in interpretation.established_findings
+    ]
+    questions = [
+        ResearchQuestion(
+            # Preserve the original ungrounded question snapshot; an evidence-linked occurrence is
+            # a distinct append-only knowledge record and must not collide with it.
+            question_id=stable_id(
+                "question",
+                {
+                    "question": item.question,
+                    "evidence_ids": sorted(item.evidence_ids),
+                },
+            ),
+            question=item.question,
+            status="unresolved",
+            evidence_ids=item.evidence_ids,
+            what_would_address=item.experiment_type,
+        )
+        for item in interpretation.remaining_uncertainties
+    ]
+    assumptions = [
+        ResearchAssumption(
+            assumption_id=item.assumption_id,
+            statement=item.statement,
+            status=item.status,
+            evidence_ids=item.evidence_ids,
+        )
+        for item in interpretation.assumptions
+    ]
+    blocked = [
+        BlockedExperimentProposal(
+            proposal_id=stable_id(
+                "blocked",
+                {
+                    "question": item.research_question,
+                    "reason": item.reason,
+                    "missing": item.missing_prerequisites,
+                },
+            ),
+            research_question=item.research_question,
+            reason=item.reason,
+            missing_prerequisites=item.missing_prerequisites,
+            retry_conditions=item.retry_conditions,
+        )
+        for item in interpretation.blocked_follow_ups
+    ]
     candidate_feasibility = candidate_feasibility or {}
     candidates = []
     for item in interpretation.follow_up_candidates:
         feasibility = candidate_feasibility.get(item.candidate_id, {})
-        candidates.append(CandidateFollowUpExperiment(
-            candidate_id=f"iteration-{iteration}-{item.candidate_id}",
-            research_question=item.research_question, hypothesis_id=item.hypothesis_id,
-            uncertainty_addressed=item.uncertainty_addressed,
-            scientific_rationale=item.scientific_rationale,
-            expected_information_value=item.expected_information_value,
-            required_data=item.required_data, required_capabilities=item.required_capabilities,
-            known_limitations=item.known_limitations, evidence_ids=item.evidence_ids,
-            feasibility_status=feasibility.get("status", "POTENTIALLY_FEASIBLE"),
-            feasibility_notes=feasibility.get("missing_prerequisites", []),
-        ))
+        candidates.append(
+            CandidateFollowUpExperiment(
+                candidate_id=f"iteration-{iteration}-{item.candidate_id}",
+                research_question=item.research_question,
+                hypothesis_id=item.hypothesis_id,
+                uncertainty_addressed=item.uncertainty_addressed,
+                scientific_rationale=item.scientific_rationale,
+                expected_information_value=item.expected_information_value,
+                required_data=item.required_data,
+                required_capabilities=item.required_capabilities,
+                known_limitations=item.known_limitations,
+                evidence_ids=item.evidence_ids,
+                feasibility_status=feasibility.get("status", "POTENTIALLY_FEASIBLE"),
+                feasibility_notes=feasibility.get("missing_prerequisites", []),
+            )
+        )
     experiment = next(item for item in session.experiments if item.experiment_id == experiment_id)
     dependency = ExperimentDependency(
-        experiment_id=experiment_id, hypothesis_ids=experiment.hypothesis_ids,
+        experiment_id=experiment_id,
+        hypothesis_ids=experiment.hypothesis_ids,
         depends_on_experiment_ids=experiment.parent_experiment_ids,
     )
     return ResearchKnowledgeUpdate(
-        hypotheses=hypotheses, findings=findings, unresolved_questions=questions,
-        assumptions=assumptions, blocked_proposals=blocked,
-        candidate_follow_ups=candidates, experiment_dependencies=[dependency],
+        hypotheses=hypotheses,
+        findings=findings,
+        unresolved_questions=questions,
+        assumptions=assumptions,
+        blocked_proposals=blocked,
+        candidate_follow_ups=candidates,
+        experiment_dependencies=[dependency],
     )
 
 
@@ -1759,15 +2280,22 @@ def build_adaptive_research_graph(
     service: ResearchRequestService,
     interpretation_model: Any,
     *,
+    strategist_model: Any | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     interrupt_before: list[str] | None = None,
     interrupt_after: list[str] | None = None,
+    allow_initial_hypothesis_generation: bool = False,
+    use_accepted_interpretation_for_final_report: bool = False,
 ):
     """Build a real StateGraph; execution is delegated only to the lifecycle-backed service."""
     if not isinstance(service, ResearchRequestService):
         raise TypeError("service must be a ResearchRequestService")
     if not callable(getattr(interpretation_model, "with_structured_output", None)):
         raise TypeError("interpretation_model must provide with_structured_output()")
+    decomposed_interpretation = strategist_model is not None
+    strategist_model = strategist_model or interpretation_model
+    if not callable(getattr(strategist_model, "with_structured_output", None)):
+        raise TypeError("strategist_model must provide with_structured_output()")
 
     graph = StateGraph(
         AdaptiveResearchState,
@@ -1814,9 +2342,14 @@ def build_adaptive_research_graph(
             except Exception as exc:
                 return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
             try:
-                service.lifecycle.ensure_executable(
-                    state["session_id"], state.get("hypothesis_ids", [])
-                )
+                current_hypotheses = state.get("hypothesis_ids", [])
+                if current_hypotheses:
+                    service.lifecycle.ensure_executable(state["session_id"], current_hypotheses)
+                elif not (
+                    allow_initial_hypothesis_generation
+                    and service.planning_mode == "research_design"
+                ):
+                    raise ResearchLifecycleError("request must reference known session hypotheses")
             except ResearchLifecycleError as exc:
                 session = service.lifecycle.get(state["session_id"])
                 return {
@@ -1842,12 +2375,20 @@ def build_adaptive_research_graph(
         }:
             return {"status": "failed", "error": "runtime dataset is not declared by the session"}
         known_hypotheses = {item.hypothesis_id for item in session.hypotheses}
-        if not state.get("hypothesis_ids") or not set(state["hypothesis_ids"]).issubset(
-            known_hypotheses
+        initial_empty_hypothesis_mode = (
+            allow_initial_hypothesis_generation
+            and service.planning_mode == "research_design"
+            and not state.get("hypothesis_ids")
+            and not known_hypotheses
+        )
+        if not initial_empty_hypothesis_mode and (
+            not state.get("hypothesis_ids")
+            or not set(state["hypothesis_ids"]).issubset(known_hypotheses)
         ):
             return {"status": "failed", "error": "request must reference known session hypotheses"}
         try:
-            service.lifecycle.ensure_executable(state["session_id"], state["hypothesis_ids"])
+            if not initial_empty_hypothesis_mode:
+                service.lifecycle.ensure_executable(state["session_id"], state["hypothesis_ids"])
         except ResearchLifecycleError as exc:
             session = service.lifecycle.get(state["session_id"])
             return {
@@ -1912,7 +2453,8 @@ def build_adaptive_research_graph(
             candidate_signature = _plan_signature(prepared.plan, execution_context)
             equivalent = next(
                 (
-                    prior for prior in session.experiments
+                    prior
+                    for prior in session.experiments
                     if _plan_signature(prior.plan, execution_context) == candidate_signature
                 ),
                 None,
@@ -2064,15 +2606,18 @@ def build_adaptive_research_graph(
                 for item in session.evidence
                 if item.originating_experiment_id == experiment.experiment_id
             ]
-            current_experiment_evidence_ids = [
-                item["evidence_id"] for item in evidence
-            ]
+            current_experiment_evidence_ids = [item["evidence_id"] for item in evidence]
             prior_evidence = [
                 {
-                    key: value for key, value in item.model_dump(mode="json").items()
-                    if key not in {
-                        "evidence_id", "originating_experiment_id", "hypothesis_ids",
-                        "input_references", "output_references",
+                    key: value
+                    for key, value in item.model_dump(mode="json").items()
+                    if key
+                    not in {
+                        "evidence_id",
+                        "originating_experiment_id",
+                        "hypothesis_ids",
+                        "input_references",
+                        "output_references",
                     }
                 }
                 for item in session.evidence[-32:]
@@ -2088,13 +2633,18 @@ def build_adaptive_research_graph(
                 else "successful"
             )
             active_hypotheses = [
-                item for item in session.hypotheses
+                item
+                for item in session.hypotheses
                 if item.hypothesis_id in state.get("active_hypothesis_ids", state["hypothesis_ids"])
             ]
             capability_query_parts = [
                 session.objective,
                 experiment.plan.research_question,
-                *[item for hypothesis in active_hypotheses for item in hypothesis.falsification_criteria],
+                *[
+                    item
+                    for hypothesis in active_hypotheses
+                    for item in hypothesis.falsification_criteria
+                ],
                 *[str(key) for key in experiment.metrics],
             ]
             if not _contains_inferential_result(experiment.metrics):
@@ -2137,9 +2687,8 @@ def build_adaptive_research_graph(
                 "active_hypotheses": [
                     item.model_dump(mode="json")
                     for item in session.hypotheses
-                    if item.hypothesis_id in state.get(
-                        "active_hypothesis_ids", state["hypothesis_ids"]
-                    )
+                    if item.hypothesis_id
+                    in state.get("active_hypothesis_ids", state["hypothesis_ids"])
                 ],
                 "hypothesis_lineage": [item.model_dump(mode="json") for item in session.hypotheses],
                 "experiment": {
@@ -2151,10 +2700,14 @@ def build_adaptive_research_graph(
                 },
                 "evidence": [
                     {
-                        key: value for key, value in item.items()
-                        if key not in {
-                            "originating_experiment_id", "hypothesis_ids",
-                            "input_references", "output_references",
+                        key: value
+                        for key, value in item.items()
+                        if key
+                        not in {
+                            "originating_experiment_id",
+                            "hypothesis_ids",
+                            "input_references",
+                            "output_references",
                         }
                     }
                     for item in evidence
@@ -2180,9 +2733,9 @@ def build_adaptive_research_graph(
                 ],
                 "persisted_research_knowledge": session.research_knowledge.model_dump(mode="json"),
                 "known_hypothesis_ids": [item.hypothesis_id for item in session.hypotheses],
-                "known_metric_names": sorted({
-                    key for item in session.evidence for key in item.metrics
-                }),
+                "known_metric_names": sorted(
+                    {key for item in session.evidence for key in item.metrics}
+                ),
                 "session_lifecycle_status": session.lifecycle_status,
                 "remaining_execution_budget": session.remaining_execution_budget,
                 "iteration": state.get("iteration", 0),
@@ -2204,12 +2757,19 @@ def build_adaptive_research_graph(
                     execution_context = runtime.context["execution_context"]
                     dataset = execution_context.dataset
                     dataset_reference = next(
-                        (item for item in session.dataset_references
-                         if item.dataset_id == execution_context.dataset_id), None
+                        (
+                            item
+                            for item in session.dataset_references
+                            if item.dataset_id == execution_context.dataset_id
+                        ),
+                        None,
                     )
                     synthetic_dataset = bool(
-                        (dataset_reference is not None and dataset_reference.metadata
-                         and dataset_reference.metadata.get("synthetic") is True)
+                        (
+                            dataset_reference is not None
+                            and dataset_reference.metadata
+                            and dataset_reference.metadata.get("synthetic") is True
+                        )
                         or any("synthetic" in item.casefold() for item in session.limitations)
                     )
                     dataset_metadata = {
@@ -2224,7 +2784,9 @@ def build_adaptive_research_graph(
                         "target_column": execution_context.target_column,
                         "date_column": execution_context.date_column,
                         "entity_column": execution_context.entity_column,
-                        "available_sources": sorted(execution_context.available_context_resources()),
+                        "available_sources": sorted(
+                            execution_context.available_context_resources()
+                        ),
                         "resource_columns": {
                             name: [str(column) for column in resource.columns]
                             for name, resource in execution_context.available_context_resources().items()
@@ -2240,8 +2802,12 @@ def build_adaptive_research_graph(
                     "objective": session.objective,
                     "decision_state": current_assessment_state,
                     "active_hypotheses": [
-                        {"hypothesis_id": item.hypothesis_id, "statement": item.statement,
-                         "status": item.status, "falsification_criteria": item.falsification_criteria}
+                        {
+                            "hypothesis_id": item.hypothesis_id,
+                            "statement": item.statement,
+                            "status": item.status,
+                            "falsification_criteria": item.falsification_criteria,
+                        }
                         for item in active_hypotheses
                     ],
                     "current_experiment": {
@@ -2249,35 +2815,54 @@ def build_adaptive_research_graph(
                         "operation_ids": experiment.trusted_operation_ids,
                         "status": experiment.execution_status,
                         "metrics": experiment.metrics,
-                        "limitations": list(dict.fromkeys([
-                            *session.limitations,
-                            *session.research_knowledge.dataset_limitations,
-                            *[v for e in evidence for v in e.get("limitations", [])],
-                        ])),
+                        "limitations": list(
+                            dict.fromkeys(
+                                [
+                                    *session.limitations,
+                                    *session.research_knowledge.dataset_limitations,
+                                    *[v for e in evidence for v in e.get("limitations", [])],
+                                ]
+                            )
+                        ),
                     },
                     "evidence": [
-                        {"evidence_ref": reverse_reference_map[item["evidence_id"]],
-                         "evidence_type": item.get("evidence_type"),
-                         "stance": item.get("stance"), "metrics": item.get("metrics", {}),
-                         "interpretation": item.get("interpretation"),
-                         "limitations": item.get("limitations", []),
-                         "uncertainty": item.get("uncertainty")}
-                        for item in evidence if item["evidence_id"] in reference_map
+                        {
+                            "evidence_ref": reverse_reference_map[item["evidence_id"]],
+                            "evidence_type": item.get("evidence_type"),
+                            "stance": item.get("stance"),
+                            "metrics": item.get("metrics", {}),
+                            "interpretation": item.get("interpretation"),
+                            "limitations": item.get("limitations", []),
+                            "uncertainty": item.get("uncertainty"),
+                        }
+                        for item in evidence
+                        if item["evidence_id"] in reference_map
                     ],
                     "prior_knowledge": {
                         "hypothesis_assessments": [
-                            {"hypothesis_id": item.hypothesis_id,
-                             "assessment": item.assessment,
-                             "assessment_rationale": item.assessment_rationale,
-                             "assessment_evidence_ids": item.assessment_evidence_ids}
+                            {
+                                "hypothesis_id": item.hypothesis_id,
+                                "assessment": item.assessment,
+                                "assessment_rationale": item.assessment_rationale,
+                                "assessment_evidence_ids": item.assessment_evidence_ids,
+                            }
                             for item in session.research_knowledge.hypotheses
                         ],
-                        "findings": [item.model_dump(mode="json") for item in session.research_knowledge.findings[-12:]],
-                        "unresolved_questions": [item.model_dump(mode="json") for item in session.research_knowledge.unresolved_questions[-12:]],
+                        "findings": [
+                            item.model_dump(mode="json")
+                            for item in session.research_knowledge.findings[-12:]
+                        ],
+                        "unresolved_questions": [
+                            item.model_dump(mode="json")
+                            for item in session.research_knowledge.unresolved_questions[-12:]
+                        ],
                         "previous_experiments": [
-                            {"research_question": item.plan.research_question,
-                             "operation_ids": item.trusted_operation_ids,
-                             "status": item.execution_status, "metrics": item.metrics}
+                            {
+                                "research_question": item.plan.research_question,
+                                "operation_ids": item.trusted_operation_ids,
+                                "status": item.execution_status,
+                                "metrics": item.metrics,
+                            }
                             for item in session.experiments[-5:-1]
                         ],
                     },
@@ -2292,21 +2877,25 @@ def build_adaptive_research_graph(
                     or outcome_packet.get("citation_correction"),
                     "previous_response": outcome_packet.get("last_interpretation_response"),
                     "allowed_evidence_refs": sorted(
-                        reverse_reference_map[item] for item in experiment_evidence
+                        reverse_reference_map[item]
+                        for item in experiment_evidence
                         if item in reverse_reference_map
                     ),
                     "allowed_hypothesis_ids": sorted(
                         item.hypothesis_id for item in active_hypotheses
                     ),
                 }
-                prompt_inputs = {"outcome_packet": json.dumps(
-                    prompt_packet, sort_keys=True, ensure_ascii=False, allow_nan=False
-                )}
+                prompt_inputs = {
+                    "outcome_packet": json.dumps(
+                        prompt_packet, sort_keys=True, ensure_ascii=False, allow_nan=False
+                    )
+                }
                 rendered_messages = interpretation_prompt.format_messages(**prompt_inputs)
                 interpretation, _ = _interpretation_runnable(
                     interpretation_model,
                     {
-                        reference for reference, evidence_id in reference_map.items()
+                        reference
+                        for reference, evidence_id in reference_map.items()
                         if evidence_id in experiment_evidence
                     },
                 )
@@ -2320,7 +2909,8 @@ def build_adaptive_research_graph(
                             "research_session_id": state["session_id"],
                             "experiment_id": experiment.experiment_id,
                             "available_evidence_refs": sorted(
-                                reference for reference, evidence_id in reference_map.items()
+                                reference
+                                for reference, evidence_id in reference_map.items()
                                 if evidence_id in experiment_evidence
                             ),
                             "citation_attempt": citation_attempt,
@@ -2343,10 +2933,15 @@ def build_adaptive_research_graph(
                     outcome_packet["last_interpretation_response"] = (
                         previous_parsed.model_dump(mode="json")
                         if isinstance(previous_parsed, BaseModel)
-                        else previous_parsed if previous_parsed is not None
+                        else previous_parsed
+                        if previous_parsed is not None
                         else str(result.get("raw", ""))[:6000]
                     )
-                if not isinstance(result, dict) or set(result) != {"raw", "parsed", "parsing_error"}:
+                if not isinstance(result, dict) or set(result) != {
+                    "raw",
+                    "parsed",
+                    "parsing_error",
+                }:
                     if citation_attempt == 0:
                         outcome_packet["interpretation_correction"] = _interpretation_repair(
                             "structured interpreter returned an invalid include_raw response",
@@ -2360,26 +2955,32 @@ def build_adaptive_research_graph(
                     if citation_attempt == 0:
                         outcome_packet["interpretation_correction"] = _interpretation_repair(
                             f"structured interpretation parsing failed: {parse_error}",
-                            reference_map, experiment_evidence,
+                            reference_map,
+                            experiment_evidence,
                         )
                         continue
-                    cause = parse_error if isinstance(parse_error, BaseException) else ValueError(
-                        str(parse_error)
+                    cause = (
+                        parse_error
+                        if isinstance(parse_error, BaseException)
+                        else ValueError(str(parse_error))
                     )
                     raise InterpretationError(
                         "structured interpretation parsing failed after one correction attempt"
                     ) from cause
                 parsed = result["parsed"]
                 outcome_packet["last_interpretation_response"] = (
-                    parsed.model_dump(mode="json")
-                    if isinstance(parsed, BaseModel) else parsed
+                    parsed.model_dump(mode="json") if isinstance(parsed, BaseModel) else parsed
                 )
                 if isinstance(parsed, (ResearchInterpretation, LLMResearchInterpretation)):
                     try:
                         interpretation_value = _normalize_llm_interpretation(
-                            parsed.model_dump(mode="json") if isinstance(parsed, LLMResearchInterpretation) else parsed,
+                            parsed.model_dump(mode="json")
+                            if isinstance(parsed, LLMResearchInterpretation)
+                            else parsed,
                             reference_map=reference_map,
-                            active_hypothesis_ids=set(state.get("active_hypothesis_ids", state["hypothesis_ids"])),
+                            active_hypothesis_ids=set(
+                                state.get("active_hypothesis_ids", state["hypothesis_ids"])
+                            ),
                             available_data=available_data,
                             dataset_is_synthetic=bool(dataset_metadata.get("synthetic")),
                         )
@@ -2396,14 +2997,18 @@ def build_adaptive_research_graph(
                                 ),
                             }
                             continue
-                        raise InterpretationError(f"compact interpretation failed validation: {exc}") from exc
+                        raise InterpretationError(
+                            f"compact interpretation failed validation: {exc}"
+                        ) from exc
                 elif isinstance(parsed, dict):
                     if "hypothesis_reviews" in parsed:
                         try:
                             interpretation_value = _normalize_llm_interpretation(
                                 parsed,
                                 reference_map=reference_map,
-                                active_hypothesis_ids=set(state.get("active_hypothesis_ids", state["hypothesis_ids"])),
+                                active_hypothesis_ids=set(
+                                    state.get("active_hypothesis_ids", state["hypothesis_ids"])
+                                ),
                                 available_data=available_data,
                                 dataset_is_synthetic=bool(dataset_metadata.get("synthetic")),
                             )
@@ -2420,7 +3025,9 @@ def build_adaptive_research_graph(
                                     ),
                                 }
                                 continue
-                            raise InterpretationError(f"compact interpretation failed validation: {exc}") from exc
+                            raise InterpretationError(
+                                f"compact interpretation failed validation: {exc}"
+                            ) from exc
                     else:
                         parsed = _inherit_interpretation_level_citations(parsed)
                         parsed = _qualify_grounded_metric_paraphrases(
@@ -2446,10 +3053,13 @@ def build_adaptive_research_graph(
                     if citation_attempt == 0:
                         outcome_packet["interpretation_correction"] = _interpretation_repair(
                             "structured interpreter returned no parsed interpretation",
-                            reference_map, experiment_evidence,
+                            reference_map,
+                            experiment_evidence,
                         )
                         continue
-                    raise InterpretationError("structured interpreter returned no typed interpretation")
+                    raise InterpretationError(
+                        "structured interpreter returned no typed interpretation"
+                    )
                 if not interpretation_value.evidence_ids:
                     raise InterpretationError(
                         "interpretation must cite persisted evidence for the current experiment"
@@ -2464,7 +3074,8 @@ def build_adaptive_research_graph(
                         outcome_packet["structured_evidence_correction"] = {
                             "diagnostics": intelligence_errors,
                             "allowed_evidence_refs": sorted(
-                                reference for reference, evidence_id in reference_map.items()
+                                reference
+                                for reference, evidence_id in reference_map.items()
                                 if evidence_id in experiment_evidence
                             ),
                             "allowed_hypothesis_ids": sorted(
@@ -2478,16 +3089,17 @@ def build_adaptive_research_graph(
                         }
                         continue
                     raise InterpretationError(
-                        "structured evidence claims failed validation: " + "; ".join(intelligence_errors)
+                        "structured evidence claims failed validation: "
+                        + "; ".join(intelligence_errors)
                     )
-                if (
-                    _claims_statistical_significance(interpretation_value.model_dump(mode="json"))
-                    and not _contains_inferential_result(experiment.metrics)
-                ):
+                if _claims_statistical_significance(
+                    interpretation_value.model_dump(mode="json")
+                ) and not _contains_inferential_result(experiment.metrics):
                     if citation_attempt == 0:
                         outcome_packet["interpretation_correction"] = _interpretation_repair(
                             "significance was claimed without a persisted p-value or confidence interval",
-                            reference_map, experiment_evidence,
+                            reference_map,
+                            experiment_evidence,
                         )
                         continue
                     raise InterpretationError(
@@ -2520,10 +3132,9 @@ def build_adaptive_research_graph(
                 assessment_ids = [
                     item.evidence_id for item in interpretation_value.evidence_assessments
                 ]
-                if (
-                    len(assessment_ids) != len(set(assessment_ids))
-                    or not set(assessment_ids).issubset(set(interpretation_value.evidence_ids))
-                ):
+                if len(assessment_ids) != len(set(assessment_ids)) or not set(
+                    assessment_ids
+                ).issubset(set(interpretation_value.evidence_ids)):
                     if citation_attempt == 0:
                         outcome_packet["interpretation_correction"] = {
                             "error": (
@@ -2549,7 +3160,8 @@ def build_adaptive_research_graph(
                         "received_decision": interpretation_value.decision,
                         "statement": revision.statement,
                         "evidence_refs": [
-                            reference for reference, evidence_id in reference_map.items()
+                            reference
+                            for reference, evidence_id in reference_map.items()
                             if evidence_id in revision.evidence_ids
                         ],
                     }
@@ -2639,6 +3251,344 @@ def build_adaptive_research_graph(
                 ),
             }
 
+    def interpret_evidence_node(
+        state: AdaptiveResearchState,
+        runtime: Runtime[AdaptiveResearchRuntime],
+        config: RunnableConfig,
+    ) -> dict[str, Any]:
+        """LLM2A: interpret only the persisted experiment and save it before strategy."""
+        try:
+            session = _session_snapshot(service, state["session_id"])
+            experiment = _find_experiment(session, state.get("last_experiment_id", ""))
+            if experiment is None or experiment.execution_status not in {"succeeded", "partial"}:
+                raise InterpretationError("scientific interpretation requires successful persisted evidence")
+            evidence = [item for item in session.evidence if item.originating_experiment_id == experiment.experiment_id]
+            if not evidence:
+                raise InterpretationError("experiment has no persisted evidence to interpret")
+            reference_map = _evidence_reference_map({item.evidence_id for item in evidence})
+            reverse_map = {record_id: ref for ref, record_id in reference_map.items()}
+            metric_map: dict[str, tuple[str, str, Any]] = {}
+            evidence_packet = []
+            for item in evidence:
+                ref = reverse_map[item.evidence_id]
+                metric_refs = []
+                scalar_metrics = _flatten_numeric_metrics(item.metrics)
+                for metric, value in scalar_metrics.items():
+                    metric_ref = f"{ref}.{metric}"
+                    metric_map[metric_ref] = (item.evidence_id, metric, value)
+                    metric_refs.append(metric_ref)
+                evidence_packet.append({
+                    "evidence_ref": ref,
+                    "evidence_type": item.evidence_type,
+                    "stance": item.stance,
+                    "metrics": {f"{ref}.{key}": value for key, value in scalar_metrics.items()},
+                    "limitations": item.limitations,
+                    "uncertainty": item.uncertainty,
+                    "metric_refs": metric_refs,
+                })
+            active_ids = state.get("active_hypothesis_ids", state.get("hypothesis_ids", []))
+            hypotheses = [item for item in session.hypotheses if item.hypothesis_id in active_ids]
+            trace = experiment.planning_trace
+            design = trace.get("research_design") if isinstance(trace, dict) else None
+            context = runtime.context["execution_context"]
+            from quant_agent.research.scientific_templates import ScientificTemplateRegistry
+
+            template_registry = ScientificTemplateRegistry()
+            selected_template_keys = trace.get("selected_templates", []) if isinstance(trace, dict) else []
+            methodology = {
+                "selected_templates": [
+                    {
+                        "identifier": key,
+                        "description": template_registry.get(key).description,
+                        "supported_methods": list(template_registry.get(key).supported_methods),
+                        "assumptions": list(template_registry.get(key).assumptions),
+                        "preconditions": list(template_registry.get(key).preconditions),
+                        "temporal_requirements": list(template_registry.get(key).temporal_requirements),
+                    }
+                    for key in selected_template_keys
+                ],
+                "signal_definition": (
+                    {key: design.get(key) for key in ("signal", "signal_definitions", "signals", "feature_transforms") if key in design}
+                    if isinstance(design, dict) else None
+                ),
+                "trusted_operations": experiment.trusted_operation_ids,
+                "parameters": experiment.parameters or {},
+                "assumptions": experiment.assumptions,
+                "target": context.target_column,
+                "prediction_horizon": context.metadata.get("prediction_horizon"),
+                "dataset_scope": {
+                    "dataset_id": context.dataset_id,
+                    "synthetic": bool(context.metadata.get("synthetic")),
+                    "rows": len(context.dataset),
+                    "date_min": str(context.dataset[context.timestamp_column].min()),
+                    "date_max": str(context.dataset[context.timestamp_column].max()),
+                    "partition": trace.get("partition_summary") if isinstance(trace, dict) else None,
+                },
+                "method_limitations": list(dict.fromkeys([
+                    *session.limitations,
+                    *[limitation for item in evidence for limitation in item.limitations],
+                ])),
+            }
+            packet = {
+                "objective": session.objective,
+                "question": experiment.plan.research_question,
+                "hypotheses": [{"hypothesis_id": item.hypothesis_id, "statement": item.statement} for item in hypotheses],
+                "previous_findings": [item.model_dump(mode="json") for item in session.research_knowledge.findings[-8:]],
+                "previous_scientific_interpretations": [
+                    {"experiment_id": item.experiment_id, "findings": item.findings,
+                     "hypothesis_assessments": item.hypothesis_assessments,
+                     "uncertainties": item.uncertainties, "limitations": item.limitations}
+                    for item in session.scientific_interpretations
+                    if item.experiment_id != experiment.experiment_id
+                ][-5:],
+                "methodology": methodology,
+                "experiment": {
+                    "experiment_id": experiment.experiment_id,
+                    "status": experiment.execution_status,
+                    "evidence_ids": [item.evidence_id for item in evidence],
+                    "metrics": experiment.metrics,
+                },
+                "evidence": evidence_packet,
+                "allowed_hypothesis_ids": active_ids,
+            }
+            schema = LLM2AScientificInterpretation.model_json_schema()
+            _schema_reference_enums(schema, {"evidence_refs"}, sorted(reference_map))
+            _schema_reference_enums(schema, {"metric_refs"}, sorted(metric_map))
+            _schema_reference_enums(schema, {"hypothesis_id"}, sorted(active_ids))
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", "You are the scientific interpreter. Assess only what this completed experiment establishes. Do not select a next question, continue/stop, request data, or design methodology. Use evidence and metric references exactly as supplied. A direct_observation finding must cite exactly one scalar metric and its claim must use this exact format: Persisted metric <metric path after E#> = <JSON value>. Include the full numeric value exactly as shown in the packet. Use qualified_interpretation for prose claims. Directional association is not formal significance unless an inferential result is present. Qualify conclusions to the dataset, target, horizon, partition and method; do not claim causality, robustness, profitability or external generalization unless measured. Every active hypothesis must receive one appropriately qualified assessment or be marked inconclusive."),
+                ("human", "Research and experiment packet:\n{packet}\n\nOn correction, fix only the validation issue described here while preserving scientifically supported content. Exact feedback:\n{feedback}\n\nOriginal response (empty on the first attempt):\n{previous_response}"),
+            ])
+            attempts = []
+            accepted = None
+            feedback = "None."
+            previous_response = "None."
+            for attempt in range(2):
+                prompt_inputs = {"packet": json.dumps(packet, sort_keys=True, ensure_ascii=False), "feedback": feedback, "previous_response": previous_response}
+                messages = prompt.format_messages(**prompt_inputs)
+                runnable = prompt | interpretation_model.with_structured_output(schema, method="json_schema", include_raw=True)
+                response = invoke_runnable(runnable, prompt_inputs, config=child_trace_config(config, run_name=f"scientific_interpretation_{attempt + 1}", metadata={"research_session_id": state["session_id"], "experiment_id": experiment.experiment_id}))
+                trace_item = _structured_output_trace(response)
+                trace_item["rendered_prompt"] = [{"role": message.type, "content": str(message.content)} for message in messages]
+                attempts.append(trace_item)
+                try:
+                    parsed = LLM2AScientificInterpretation.model_validate(_groq_parsed(response))
+                    assessments = parsed.hypothesis_assessments
+                    if len({item.hypothesis_id for item in assessments}) != len(assessments) or {item.hypothesis_id for item in assessments} != set(active_ids):
+                        raise ValueError("hypothesis_assessments must cover every active hypothesis exactly once")
+                    known_evidence = set(reference_map)
+                    all_refs = [*sum((item.evidence_refs for item in assessments), []), *sum((item.evidence_refs for item in parsed.findings), []), *sum((item.evidence_refs for item in parsed.uncertainties), [])]
+                    if not set(all_refs).issubset(known_evidence):
+                        raise ValueError("interpretation contains an unknown evidence reference")
+                    for finding in parsed.findings:
+                        if not set(finding.metric_refs).issubset(metric_map):
+                            raise ValueError("finding contains a metric reference absent from persisted results")
+                        if not set(finding.evidence_refs):
+                            raise ValueError("findings must cite persisted evidence")
+                        for metric_ref in finding.metric_refs:
+                            if metric_map[metric_ref][0] not in _resolve_evidence_refs(finding.evidence_refs, reference_map):
+                                raise ValueError("finding metric is not contained in its cited evidence")
+                        if finding.nature == "direct_observation":
+                            if len(finding.metric_refs) != 1:
+                                raise ValueError("direct observations must cite exactly one persisted metric")
+                            evidence_id, metric_name, metric_value = metric_map[finding.metric_refs[0]]
+                            exact_claim = f"Persisted metric {metric_name} = {json.dumps(metric_value, sort_keys=True, allow_nan=False)}."
+                            if finding.claim != exact_claim:
+                                raise ValueError("direct observations must exactly state their cited persisted metric")
+                    accepted = parsed
+                    break
+                except (ValidationError, ValueError, TypeError) as exc:
+                    if attempt:
+                        raise InterpretationError(f"scientific interpretation invalid after one correction: {exc}") from exc
+                    feedback = str(exc)[:1200]
+                    try:
+                        previous_response = json.dumps(_groq_parsed(response), ensure_ascii=False, default=str)[:6000]
+                    except Exception:
+                        previous_response = str(response)[:6000]
+            if accepted is None:
+                raise InterpretationError("no valid scientific interpretation was produced")
+            canonical_findings = []
+            for item in accepted.findings:
+                metrics = {metric_map[ref][1]: metric_map[ref][2] for ref in item.metric_refs}
+                canonical_findings.append({
+                    "claim": item.claim,
+                    "evidence_ids": _resolve_evidence_refs(item.evidence_refs, reference_map),
+                    "metrics": metrics,
+                    "limitations": item.limitations,
+                    "nature": item.nature,
+                    "confidence": "uncertain" if item.nature == "qualified_interpretation" else "moderate",
+                })
+            interpretation_id = _stable_record_id("scientific-interpretation", state["session_id"], experiment.experiment_id)
+            record = ScientificInterpretationRecord(
+                interpretation_id=interpretation_id,
+                experiment_id=experiment.experiment_id,
+                graph_iteration=max(0, state.get("iteration", 1) - 1),
+                evidence_ids=sorted({reference_map[ref] for ref in all_refs} or set(reference_map.values())),
+                hypothesis_assessments=[item.model_dump(mode="json") | {"evidence_ids": _resolve_evidence_refs(item.evidence_refs, reference_map)} for item in accepted.hypothesis_assessments],
+                findings=canonical_findings,
+                uncertainties=[item.model_dump(mode="json") | {"evidence_ids": _resolve_evidence_refs(item.evidence_refs, reference_map)} for item in accepted.uncertainties],
+                limitations=accepted.limitations,
+                provenance={"provider_schema": "LLM2AScientificInterpretation", "attempt_count": len(attempts), "metric_references": {key: {"evidence_id": value[0], "metric": value[1]} for key, value in metric_map.items()}},
+                accepted_at=datetime.now(UTC),
+            )
+            persisted = service.lifecycle.record_scientific_interpretation(state["session_id"], record)
+            return {
+                "scientific_interpretation_json": record.model_dump_json(),
+                "scientific_interpretation_packet_json": json.dumps({"packet": packet, "attempts": attempts}, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "status": "running",
+                "last_session_version": persisted.state_version,
+                "session_lifecycle_status": persisted.lifecycle_status,
+            }
+        except Exception as exc:
+            return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+
+    def select_research_direction_node(
+        state: AdaptiveResearchState,
+        runtime: Runtime[AdaptiveResearchRuntime],
+        config: RunnableConfig,
+    ) -> dict[str, Any]:
+        """LLM2B: select a research direction from persisted interpretation and trusted inventory."""
+        try:
+            session = _session_snapshot(service, state["session_id"])
+            if not state.get("scientific_interpretation_json"):
+                raise InterpretationError("strategy requires a persisted accepted interpretation")
+            interpretation = ScientificInterpretationRecord.model_validate_json(state["scientific_interpretation_json"])
+            if session.remaining_execution_budget <= 0:
+                return {
+                    "status": "running",
+                    "controller_termination": True,
+                    "stop_reason": "execution-attempt budget exhausted by controller; no scientific stop was selected",
+                }
+            context = runtime.context["execution_context"]
+            evidence_map = _evidence_reference_map(set(interpretation.evidence_ids))
+            evidence_reverse = {value: key for key, value in evidence_map.items()}
+            uncertainty_map = {f"U{i}": item for i, item in enumerate(interpretation.uncertainties, 1)}
+            limitation_map = {f"L{i}": item for i, item in enumerate(interpretation.limitations, 1)}
+            templates = __import__("quant_agent.research.scientific_templates", fromlist=["ScientificTemplateRegistry"]).ScientificTemplateRegistry().all()
+            capability_map = {f"C{i}": item for i, item in enumerate(templates, 1)}
+            resource_values: dict[str, str] = {}
+            for i, name in enumerate(sorted(set(map(str, context.dataset.columns)) | set(context.available_context_resources())), 1):
+                resource_values[f"R{i}"] = name
+            resources = [{"resource_ref": key, "identity": value, "kind": "dataset_column" if value in context.dataset.columns else "available_context_resource"} for key, value in resource_values.items()]
+            capabilities = [{"capability_ref": key, "identifier": value.key, "question_family": value.family, "information": value.description, "prerequisites": list(value.preconditions), "limitations": list(value.assumptions)} for key, value in capability_map.items()]
+            metrics = []
+            for evidence_id in interpretation.evidence_ids:
+                record = next(item for item in session.evidence if item.evidence_id == evidence_id)
+                metrics.extend({"evidence_ref": evidence_reverse[evidence_id], "name": key, "value": value} for key, value in record.metrics.items())
+            prior_questions = [item.plan.research_question for item in session.experiments[:-1]]
+            packet = {
+                "objective": session.objective,
+                "current_question": next((item.plan.research_question for item in session.experiments if item.experiment_id == interpretation.experiment_id), ""),
+                "iteration": interpretation.graph_iteration + 1,
+                "remaining_experiment_budget": session.remaining_execution_budget,
+                "interpretation": {
+                    "hypothesis_assessments": interpretation.hypothesis_assessments,
+                    "findings": interpretation.findings,
+                    "uncertainties": [{"uncertainty_ref": key, **value} for key, value in uncertainty_map.items()],
+                    "limitations": [{"limitation_ref": key, "statement": value} for key, value in limitation_map.items()],
+                    "evidence": metrics,
+                },
+                "history": {"previous_questions": prior_questions, "accepted_findings": [item.model_dump(mode="json") for item in session.research_knowledge.findings[-8:]], "blocked_or_rejected_questions": [item.research_question for item in session.research_knowledge.blocked_proposals[-8:]]},
+                "available_capabilities": capabilities,
+                "available_resources": resources,
+                "dataset": {"identity": context.dataset_id, "columns": list(map(str, context.dataset.columns)), "features": list(context.feature_columns or []), "target": context.target_column, "prediction_horizon": context.metadata.get("prediction_horizon"), "timestamp_range": [str(context.dataset[context.timestamp_column].min()), str(context.dataset[context.timestamp_column].max())], "synthetic": bool(context.metadata.get("synthetic"))},
+            }
+            schema = LLM2BResearchStrategyDecision.model_json_schema()
+            _schema_reference_enums(schema, {"motivating_uncertainty_refs"}, sorted(uncertainty_map))
+            _schema_reference_enums(schema, {"motivating_evidence_refs"}, sorted(evidence_map))
+            _schema_reference_enums(schema, {"relevant_limitation_refs"}, sorted(limitation_map))
+            _schema_reference_enums(schema, {"relevant_capability_refs"}, sorted(capability_map))
+            _schema_reference_enums(schema, {"required_available_resource_refs"}, sorted(resource_values))
+            prompt = ChatPromptTemplate.from_messages([
+                ("system", "You are the research strategist. Choose one meaningful next research direction or stop. The supplied interpretation is accepted and must not be rewritten. Choose only among the exact supplied uncertainty, limitation, evidence, capability and resource references. A continuation is eligible only when its needed inputs and method are present in those inventories. Distinguish unavailable data or unsupported methods as unresolved limitations; never rename or substitute a resource. Do not specify signal formulas, method parameters, templates as a design, dependencies, or operations; LLM1 independently designs any accepted question. Do not force continuation or repeat prior questions."),
+                ("human", "Trusted research packet:\n{packet}\n\nValidation feedback from the prior strategy proposal (if any):\n{feedback}\n\nPrior response (if any):\n{previous_response}"),
+            ])
+            feedback = "None."
+            previous = "None."
+            attempts = []
+            chosen = None
+            for attempt in range(2):
+                prompt_inputs = {"packet": json.dumps(packet, sort_keys=True, ensure_ascii=False), "feedback": feedback, "previous_response": previous}
+                messages = prompt.format_messages(**prompt_inputs)
+                runnable = prompt | strategist_model.with_structured_output(schema, method="json_schema", include_raw=True)
+                response = invoke_runnable(runnable, prompt_inputs, config=child_trace_config(config, run_name=f"research_strategy_{attempt + 1}", metadata={"research_session_id": state["session_id"], "experiment_id": interpretation.experiment_id}))
+                item_trace = _structured_output_trace(response)
+                item_trace["rendered_prompt"] = [{"role": message.type, "content": str(message.content)} for message in messages]
+                attempts.append(item_trace)
+                try:
+                    parsed = LLM2BResearchStrategyDecision.model_validate(_groq_parsed(response))
+                    if not set(parsed.motivating_uncertainty_refs).issubset(uncertainty_map):
+                        raise ValueError("strategy references an unknown unresolved uncertainty")
+                    if not set(parsed.motivating_evidence_refs).issubset(evidence_map):
+                        raise ValueError("strategy references evidence outside the accepted interpretation")
+                    if not set(parsed.relevant_limitation_refs).issubset(limitation_map):
+                        raise ValueError("strategy references an unknown scientific limitation")
+                    if not set(parsed.relevant_capability_refs).issubset(capability_map):
+                        raise ValueError("strategy references an unavailable capability")
+                    if not set(parsed.required_available_resource_refs).issubset(resource_values):
+                        raise ValueError("strategy references an unavailable resource")
+                    if parsed.decision == "continue" and parsed.next_question in prior_questions + [packet["current_question"]]:
+                        raise ValueError("strategy repeats an already investigated question")
+                    if parsed.decision == "stop" and limitation_map and not parsed.relevant_limitation_refs:
+                        raise ValueError("stop must cite a remaining scientific limitation or uncertainty")
+                    chosen = parsed
+                    break
+                except (ValidationError, ValueError, TypeError) as exc:
+                    if attempt:
+                        raise InterpretationError(f"research strategy invalid after one repair: {exc}") from exc
+                    feedback = str(exc)[:1200]
+                    try:
+                        previous = json.dumps(_groq_parsed(response), ensure_ascii=False, default=str)[:4000]
+                    except Exception:
+                        previous = str(response)[:4000]
+            if chosen is None:
+                raise InterpretationError("no valid research strategy was produced")
+            current_experiment_evidence = [item for item in session.evidence if item.originating_experiment_id == interpretation.experiment_id]
+            strategy_evidence_ids = [evidence_map[ref] for ref in chosen.motivating_evidence_refs]
+            canonical_evidence_ids = list(dict.fromkeys([*interpretation.evidence_ids, *strategy_evidence_ids]))
+            canonical_assessments = [EvidenceAssessment(evidence_id=item.evidence_id, assessment=item.stance, rationale="Trusted execution evidence stance; scientific interpretation is recorded separately.") for item in current_experiment_evidence]
+            canonical_findings = [InterpretationFinding(claim=item["claim"], evidence_ids=item["evidence_ids"], metrics=item.get("metrics", {}), limitations=item.get("limitations", []), nature=item.get("nature", "qualified_interpretation")) for item in interpretation.findings]
+            canonical_uncertainties = [InterpretationUncertainty(question=item["question"], why_unresolved=item["why_unresolved"], evidence_ids=item.get("evidence_ids", []), experiment_type="To be selected by LLM1 if strategically pursued.") for item in interpretation.uncertainties]
+            candidates = []
+            decision = chosen.decision
+            if decision == "continue":
+                uncertainty = uncertainty_map[chosen.motivating_uncertainty_refs[0]]
+                candidates = [FollowUpCandidate(
+                    candidate_id=f"strategy-{hashlib.sha256(chosen.next_question.encode()).hexdigest()[:20]}",
+                    research_question=chosen.next_question,
+                    uncertainty_addressed=uncertainty["question"],
+                    scientific_rationale=chosen.decision_rationale,
+                    expected_information_value="uncertain",
+                    required_data=[resource_values[ref] for ref in chosen.required_available_resource_refs],
+                    required_capabilities=[capability_map[ref].key for ref in chosen.relevant_capability_refs],
+                    evidence_ids=canonical_evidence_ids,
+                )]
+            canonical = ResearchInterpretation(
+                decision=decision,
+                rationale=chosen.decision_rationale,
+                evidence_ids=canonical_evidence_ids,
+                unresolved_questions=[item.question for item in canonical_uncertainties],
+                next_research_question=chosen.next_question or packet["current_question"],
+                next_context=(f"Expected information: {chosen.expected_information}\n" f"Strategy rationale: {chosen.decision_rationale}\n" f"Relevant limitations: {[limitation_map[item] for item in chosen.relevant_limitation_refs]}"),
+                evidence_assessments=canonical_assessments,
+                established_findings=canonical_findings,
+                remaining_uncertainties=canonical_uncertainties,
+                hypothesis_assessments=[HypothesisAssessmentProposal(**{key: value for key, value in item.items() if key in {"hypothesis_id", "assessment", "rationale", "evidence_ids"}}) for item in interpretation.hypothesis_assessments],
+                follow_up_candidates=candidates,
+                continuation_rationale=chosen.decision_rationale,
+            )
+            scientific_packet = json.loads(state.get("scientific_interpretation_packet_json", "{}"))
+            return {
+                "interpretation_json": canonical.model_dump_json(),
+                "interpretation_packet_json": json.dumps({"scientific_interpretation": scientific_packet, "strategy_packet": packet}, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "interpretation_attempts_json": json.dumps({"llm2a": scientific_packet.get("attempts", []), "llm2b": attempts}, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "strategy_attempts_json": json.dumps(attempts, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "strategy_packet_json": json.dumps(packet, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "status": "running",
+            }
+        except Exception as exc:
+            return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+
     def persist_decision_node(
         state: AdaptiveResearchState,
         runtime: Runtime[AdaptiveResearchRuntime],
@@ -2658,7 +3608,8 @@ def build_adaptive_research_graph(
                     interpretation_value,
                     state.get("active_hypothesis_ids", state["hypothesis_ids"]),
                 )
-                if interpretation_value.hypothesis_revision is not None else None
+                if interpretation_value.hypothesis_revision is not None
+                else None
             )
             interpretation_context = json.loads(state.get("interpretation_packet_json", "{}"))
             interpretation_context["interpretation_attempts"] = json.loads(
@@ -2672,12 +3623,11 @@ def build_adaptive_research_graph(
                 iteration=state.get("iteration", 0),
                 hypothesis_revision=revision_record,
                 context_snapshot=interpretation_context,
-                active_hypothesis_ids=state.get(
-                    "active_hypothesis_ids", state["hypothesis_ids"]
-                ),
+                active_hypothesis_ids=state.get("active_hypothesis_ids", state["hypothesis_ids"]),
             )
             from quant_agent.research.intent_compiler import CompilerContext
             from quant_agent.research.research_feasibility import assess_research_feasibility
+
             execution_context = runtime.context["execution_context"]
             compiler_context = CompilerContext.from_execution_context(execution_context)
             registry = service.lifecycle.operation_registry
@@ -2695,7 +3645,8 @@ def build_adaptive_research_graph(
             }
             interpretation_context["candidate_feasibility"] = candidate_feasibility
             knowledge_update = _knowledge_update_from_interpretation(
-                interpretation_value, session,
+                interpretation_value,
+                session,
                 experiment_id=state["last_experiment_id"],
                 iteration=state.get("iteration", 0),
                 candidate_feasibility=candidate_feasibility,
@@ -2709,15 +3660,16 @@ def build_adaptive_research_graph(
                 "graph_thread_id": _record_thread_id(thread_id),
                 "last_session_version": session.state_version,
                 "session_lifecycle_status": session.lifecycle_status,
-                **({"active_hypothesis_ids": [revision_record.hypothesis_id]}
-                   if revision_record is not None else {}),
+                **(
+                    {"active_hypothesis_ids": [revision_record.hypothesis_id]}
+                    if revision_record is not None
+                    else {}
+                ),
             }
         except Exception as exc:
             return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
 
-    def stop_node(
-        state: AdaptiveResearchState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    def stop_node(state: AdaptiveResearchState, config: RunnableConfig) -> dict[str, Any]:
         session = _session_snapshot(service, state["session_id"])
         reason = state.get("stop_reason") or "interpreter selected stop"
         action_id = state.get("active_action_id")
@@ -2729,9 +3681,14 @@ def build_adaptive_research_graph(
                 )
         synthesis_trace: dict[str, Any] = {}
         session = _finalize_research(
-            service, interpretation_model, state, reason=reason,
-            lifecycle_status="stopped", synthesis_trace=synthesis_trace,
+            service,
+            interpretation_model,
+            state,
+            reason=reason,
+            lifecycle_status="stopped",
+            synthesis_trace=synthesis_trace,
             config=config,
+            use_accepted_interpretation=use_accepted_interpretation_for_final_report,
         )
         return {
             "status": session.lifecycle_status,
@@ -2744,9 +3701,7 @@ def build_adaptive_research_graph(
             ),
         }
 
-    def finish_node(
-        state: AdaptiveResearchState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    def finish_node(state: AdaptiveResearchState, config: RunnableConfig) -> dict[str, Any]:
         reason = state.get("stop_reason") or "adaptive loop bound or lifecycle budget reached"
         _reject_accepted_action(
             service,
@@ -2765,6 +3720,7 @@ def build_adaptive_research_graph(
             lifecycle_status="completed",
             synthesis_trace=synthesis_trace,
             config=config,
+            use_accepted_interpretation=use_accepted_interpretation_for_final_report,
         )
         return {
             "status": session.lifecycle_status,
@@ -2785,11 +3741,35 @@ def build_adaptive_research_graph(
             _reject_accepted_action(
                 service, state["session_id"], state.get("active_action_id"), reason
             )
+            current = _session_snapshot(service, state["session_id"])
+            # Before the first hypothesis there is no honest scientific synthesis
+            # to persist. Close the lifecycle as failed; the CLI writes a factual
+            # failure report from this durable session snapshot.
+            if not current.hypotheses:
+                session = service.lifecycle.fail(state["session_id"], reason)
+                return {
+                    "status": "failed",
+                    "stop_reason": session.stopping_reason or reason,
+                    "session_lifecycle_status": "failed",
+                    "remaining_execution_budget": session.remaining_execution_budget,
+                    "last_session_version": session.state_version,
+                    "error": state.get("error") or reason,
+                    "final_synthesis_trace_json": json.dumps(
+                        {"model_invoked": False, "status": "not_applicable_no_hypothesis"},
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    ),
+                }
             synthesis_trace: dict[str, Any] = {}
             session = _finalize_research(
-                service, interpretation_model, state, reason=reason, lifecycle_status="failed",
+                service,
+                interpretation_model,
+                state,
+                reason=reason,
+                lifecycle_status="failed",
                 synthesis_trace=synthesis_trace,
                 config=config,
+                use_accepted_interpretation=use_accepted_interpretation_for_final_report,
             )
             return {
                 "status": session.lifecycle_status,
@@ -2810,6 +3790,8 @@ def build_adaptive_research_graph(
     graph.add_node("validate", validate_node)
     graph.add_node("execute", execute_node)
     graph.add_node("interpret", interpret_node)
+    graph.add_node("interpret_evidence", interpret_evidence_node)
+    graph.add_node("select_research_direction", select_research_direction_node)
     graph.add_node("persist_decision", persist_decision_node)
     graph.add_node("stop", stop_node)
     graph.add_node("finish", finish_node)
@@ -2818,14 +3800,34 @@ def build_adaptive_research_graph(
     graph.add_conditional_edges(
         "load", _load_route, {"plan": "plan", "finalize": "finalize_failure", "end": END}
     )
-    graph.add_conditional_edges("plan", _status_route, {"continue": "validate", "end": "finalize_failure"})
-    graph.add_conditional_edges("validate", _status_route, {"continue": "execute", "end": "finalize_failure"})
-    graph.add_conditional_edges("execute", _execute_route, {"interpret": "interpret", "finalize": "finalize_failure"})
     graph.add_conditional_edges(
-        "interpret",
-        lambda state: "persist" if state.get("status") == "running" else "end",
-        {"persist": "persist_decision", "end": "finalize_failure"},
+        "plan", _status_route, {"continue": "validate", "end": "finalize_failure"}
     )
+    graph.add_conditional_edges(
+        "validate", _status_route, {"continue": "execute", "end": "finalize_failure"}
+    )
+    graph.add_conditional_edges(
+        "execute",
+        _execute_route,
+        {"interpret": "interpret_evidence" if decomposed_interpretation else "interpret", "finalize": "finalize_failure"},
+    )
+    if decomposed_interpretation:
+        graph.add_conditional_edges(
+            "interpret_evidence",
+            lambda state: "strategy" if state.get("status") == "running" else "end",
+            {"strategy": "select_research_direction", "end": "finalize_failure"},
+        )
+        graph.add_conditional_edges(
+            "select_research_direction",
+            lambda state: "finish" if state.get("controller_termination") else "persist" if state.get("status") == "running" else "end",
+            {"persist": "persist_decision", "finish": "finish", "end": "finalize_failure"},
+        )
+    else:
+        graph.add_conditional_edges(
+            "interpret",
+            lambda state: "persist" if state.get("status") == "running" else "end",
+            {"persist": "persist_decision", "end": "finalize_failure"},
+        )
     graph.add_conditional_edges(
         "persist_decision",
         lambda state: _interpret_route(state, service),
@@ -2844,7 +3846,9 @@ def build_adaptive_research_graph(
 def _load_route(state: AdaptiveResearchState) -> str:
     if state.get("status") == "running":
         return "plan"
-    return "finalize" if state.get("session_lifecycle_status") or state.get("initialized") else "end"
+    return (
+        "finalize" if state.get("session_lifecycle_status") or state.get("initialized") else "end"
+    )
 
 
 def _status_route(state: AdaptiveResearchState) -> str:
@@ -2862,7 +3866,7 @@ def _execute_route(state: AdaptiveResearchState) -> str:
     return (
         "interpret"
         if has_matching_record
-        and state.get("last_execution_status") in {"succeeded", "partial", "failed"}
+        and state.get("last_execution_status") in {"succeeded", "partial"}
         else "finalize"
     )
 
@@ -2895,7 +3899,12 @@ def _execution_state_update(
     session: ResearchSessionRecord,
     record: Any,
 ) -> dict[str, Any]:
+    experiment_hypotheses = list(getattr(record, "hypothesis_ids", []) or [])
+    initial_hypotheses = list(state.get("hypothesis_ids", [])) or experiment_hypotheses
     return {
+        "hypothesis_ids": initial_hypotheses,
+        "active_hypothesis_ids": experiment_hypotheses
+        or state.get("active_hypothesis_ids", initial_hypotheses),
         "iteration": state.get("iteration", 0) + 1,
         "last_experiment_id": record.experiment_id,
         "last_execution_status": record.execution_status,
@@ -3061,7 +4070,8 @@ def _next_context(
 ) -> str:
     reference_map = _evidence_reference_map(set(interpretation_value.evidence_ids))
     evidence_refs = [
-        reference for reference, evidence_id in reference_map.items()
+        reference
+        for reference, evidence_id in reference_map.items()
         if evidence_id in set(interpretation_value.evidence_ids)
     ]
     packet = {
@@ -3089,7 +4099,8 @@ def _interpretation_repair(
     return {
         "error": error[:2000],
         "allowed_evidence_refs": sorted(
-            reference for reference, evidence_id in reference_map.items()
+            reference
+            for reference, evidence_id in reference_map.items()
             if evidence_id in allowed_ids
         ),
         "instruction": (
@@ -3106,7 +4117,8 @@ def _interpretation_repair(
                 "No p-value or confidence interval is present in current experiment metrics: "
                 "state that statistical significance cannot be established; do not make an "
                 "affirmative significance claim."
-                if "significance" in error.casefold() else ""
+                if "significance" in error.casefold()
+                else ""
             )
         ),
     }
@@ -3125,12 +4137,15 @@ def _structured_output_trace(response: Any) -> dict[str, Any]:
         parsed = str(parsed)[:8000]
     if content is not None and not isinstance(content, (dict, list, str, int, float, bool)):
         content = str(content)
-    encoded_content = json.dumps(content, ensure_ascii=False, allow_nan=False) if content is not None else ""
+    encoded_content = (
+        json.dumps(content, ensure_ascii=False, allow_nan=False) if content is not None else ""
+    )
     return {
         "raw_output": encoded_content[:8000],
         "parsed": parsed,
         "parsing_error": str(response.get("parsing_error"))[:2000]
-        if response.get("parsing_error") is not None else None,
+        if response.get("parsing_error") is not None
+        else None,
     }
 
 
@@ -3157,7 +4172,8 @@ def _claims_statistical_significance(value: Any) -> bool:
             return [item]
         if isinstance(item, dict):
             return [
-                part for child_key, child in item.items()
+                part
+                for child_key, child in item.items()
                 for part in strings(child, str(child_key).casefold())
             ]
         if isinstance(item, list):
@@ -3183,8 +4199,10 @@ def _contains_inferential_result(value: Any) -> bool:
             if "pvalue" in normalized and _finite_probability(item):
                 return True
             if normalized in {"confidenceinterval", "ci", "ci95", "confidenceinterval95"}:
-                if isinstance(item, (list, tuple)) and len(item) >= 2 and all(
-                    _finite_number(bound) for bound in item[:2]
+                if (
+                    isinstance(item, (list, tuple))
+                    and len(item) >= 2
+                    and all(_finite_number(bound) for bound in item[:2])
                 ):
                     return True
                 if isinstance(item, dict) and all(

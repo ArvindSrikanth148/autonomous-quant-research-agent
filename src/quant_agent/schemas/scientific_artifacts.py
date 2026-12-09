@@ -48,6 +48,8 @@ class ScientificGraphBinding(BaseModel):
     prediction_horizon: str | None = None
     dataset_fingerprint: str | None = None
     partition_provenance: Literal["any", "discovery", "validation", "train", "test"] = "any"
+    observation_start: str | None = None
+    observation_end: str | None = None
     signal_identity: str | None = None
     availability_assumption: str | None = None
 
@@ -71,6 +73,8 @@ class ScientificArtifactMetadata(BaseModel):
     timestamp_column: str | None = None
     entity_column: str | None = None
     partition_provenance: Literal["any", "discovery", "validation", "train", "test"] = "any"
+    observation_start: str | None = None
+    observation_end: str | None = None
     evaluation_scope: str | None = None
     availability_assumption: str | None = None
     scientific_parameters: dict[str, Any] = Field(default_factory=dict)

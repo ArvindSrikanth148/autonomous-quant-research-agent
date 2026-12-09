@@ -1,8 +1,7 @@
 """Real-handler integration audit for the 61 Project 1 catalogue operations.
 
-Run from the Project 2 repository root with its virtual environment active:
-    $env:PROJECT1_ROOT = 'C:\\ArvindCollege\\SEM 7\\quant project'
-    python scripts/verify_project1_operations.py
+Run from any directory with the project environment active. The vendored
+Project 1 engine is selected by default; PROJECT1_ROOT can explicitly override it.
 
 This script calls Project1Adapter.execute_operation for every operation. It does
 not mock the bridge, Series loader, or Project 1 handlers. The generated data is
@@ -281,9 +280,7 @@ def _validate_result(value: Any) -> tuple[bool, str]:
 def main() -> int:
     project1_root_value = os.environ.get("PROJECT1_ROOT")
     if not project1_root_value:
-        print("ERROR: Set PROJECT1_ROOT to your canonical Project 1 repository root.")
-        print(r"Example: $env:PROJECT1_ROOT = 'C:\ArvindCollege\SEM 7\quant project'")
-        return 2
+        project1_root_value = PROJECT2_ROOT / "vendor" / "project1_engine"
 
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     adapter = Project1Adapter(

@@ -12,6 +12,7 @@ site/
 .venv/
 venv/
 ENV/
+/.venv-frontend-check/
 .env
 .env.*
 !.env.example
@@ -53,9 +54,25 @@ tests/.pytest-*
 !tests/.pytest-phase3f5-evidence-driven-reasoning/
 !tests/.pytest-phase3f5-evidence-driven-reasoning/**
 
-# TEMPORARY PUBLICATION EXCLUSIONS: remove after docs/tests are approved for publication.
-/docs/
-/tests/
+# TEMPORARY PUBLICATION EXCLUSIONS: only reviewed submission docs/tests are publishable.
+/docs/*
+!/docs/UNIVERSITY_SUBMISSION_DEMO.md
+!/docs/ARCHITECTURE.md
+!/docs/SCIENTIFIC_CAPABILITIES.md
+!/docs/EVALUATION_AND_FINDINGS.md
+!/docs/CURRENT_STATUS_AND_ROADMAP.md
+!/docs/DEVELOPMENT_AND_TESTING.md
+!/tests/unit/
+/tests/unit/*
+!/tests/unit/test_streamlit_app.py
+!/tests/unit/test_university_demo.py
+!/tests/unit/test_research_design_bindings.py
+
+# Only the frozen synthetic fixture is part of the public demo bundle.
+/data/*
+!/data/
+!/data/demo_panel.csv
+!/data/demo_panel.metadata.json
 
 # Local databases, artifacts, logs, and generated audit outputs
 *.sqlite

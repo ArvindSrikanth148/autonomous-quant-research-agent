@@ -1,0 +1,17 @@
+{
+  "dataset_id": "phase3f5c-synthetic-v1",
+  "dataset_name": "Frozen Phase 3F.5C synthetic panel",
+  "synthetic": true,
+  "seed": 35051,
+  "rows": 3600,
+  "dates": 150,
+  "entities": 24,
+  "timestamp_column": "Date",
+  "entity_column": "Symbol",
+  "target_column": "future",
+  "prediction_horizon": "1d",
+  "feature_columns": ["return_3d", "reversal_3d", "momentum_5d", "realized_volatility"],
+  "byte_sha256": "d12b5f8ab83c85dac6ccceb8e780f62dcbf1dac328746747222ce15ac2ca6ac2",
+  "source_artifact": "tests/.pytest-phase3f5c-evidence-fidelity/preflight/frozen_20261205T173753.173737Z_3094c89f/synthetic_panel.csv",
+  "source_note": "The byte_sha256 identifies this CSV exactly as stored. Its LF-normalized byte digest is 57e28642204668fee080bd2d54544a0660eb4fa48238a9b08fa17b68b7a4af36, matching the Phase 3F.5C digest; the raw-byte difference is Windows CRLF line endings, not evidence of different numeric values."
+}

@@ -204,10 +204,13 @@ def compile_research_design(
             reference = normalized_inputs[label][port_name]
             expected = template.input_ports[port_name]
             if reference == "@dataset":
+                dates = pd.to_datetime(dataset[timestamp_column], errors="coerce").dropna()
                 actual = ScientificGraphBinding(reference=reference, structural_type="dataframe",
                     semantic_role="dataset_panel", dataset_id=dataset_id,
                     alignment_key=dataset_row_domain_identity or "dataset",
-                    row_alignment="dataset")
+                    row_alignment="dataset",
+                    observation_start=dates.min().isoformat() if not dates.empty else None,
+                    observation_end=dates.max().isoformat() if not dates.empty else None)
                 executor_binding: Any = {"$context": "research_dataset"}
             elif reference == "@features":
                 if not design.feature_transforms:
@@ -283,6 +286,29 @@ def compile_research_design(
             raise ScientificGraphError("INCOMPATIBLE_ALIGNMENT",
                                        f"Exact-alignment inputs refer to different row domains: {sorted(alignment_keys)}",
                                        node=label)
+        if template.key == "compare_ic_evaluations":
+            left, right = resolved["left"], resolved["right"]
+            if (
+                left.observation_start and left.observation_end
+                and right.observation_start and right.observation_end
+            ):
+                left_end = pd.Timestamp(left.observation_end)
+                right_start = pd.Timestamp(right.observation_start)
+                right_end = pd.Timestamp(right.observation_end)
+                left_start = pd.Timestamp(left.observation_start)
+                if left_end < right_start or right_end < left_start:
+                    raise ScientificGraphError(
+                        "SCIENTIFIC_RESOURCE_INCOMPATIBILITY",
+                        "Template: compare_ic_evaluations. "
+                        f"Input A: {left.reference} (partition={left.partition_provenance}, "
+                        f"dates={left.observation_start}..{left.observation_end}). "
+                        f"Input B: {right.reference} (partition={right.partition_provenance}, "
+                        f"dates={right.observation_start}..{right.observation_end}). "
+                        "These intervals are provably disjoint and cannot supply the common-date "
+                        "paired sample required by this methodology. Select compatible evaluations "
+                        "or identify a supported methodology that does not require paired dates.",
+                        node=label,
+                    )
         context = {"dataset": dataset, "dataset_id": dataset_id, "target_column": target_column,
                    "timestamp_column": timestamp_column, "entity_column": entity_column}
         try:
@@ -324,13 +350,29 @@ def compile_research_design(
             inherited_partition = next((x.partition_provenance for x in resolved.values()
                                          if x.partition_provenance != "any"), "any")
             inherited_alignment = next((x.alignment_key for x in resolved.values() if x.alignment_key), None)
+            scoped = [x for x in resolved.values() if x.observation_start and x.observation_end]
+            observation_start = max((x.observation_start for x in scoped), default=None)
+            observation_end = min((x.observation_end for x in scoped), default=None)
+            if template.key == "temporal_partition":
+                date_values = pd.to_datetime(dataset[timestamp_column], errors="coerce").dropna()
+                split = pd.Timestamp(analysis.parameters["split_date"])
+                if role == "discovery_partition":
+                    partition_dates = date_values[date_values < split]
+                elif role == "validation_partition":
+                    partition_dates = date_values[date_values >= split]
+                else:
+                    partition_dates = date_values
+                observation_start = partition_dates.min().isoformat() if not partition_dates.empty else None
+                observation_end = partition_dates.max().isoformat() if not partition_dates.empty else None
             node_outputs[role] = ({"$ref": f"{step_id}.{output_key}"}, ScientificGraphBinding(
                 reference=f"{label}.{role}", structural_type=port.structural_type,
                 semantic_role=port.semantic_role, dataset_id=dataset_id,
                 alignment_key=(inherited_alignment if port.row_alignment != "none" else None),
                 row_alignment=port.row_alignment, target_identity=target_column if port.requires_target_identity else None,
                 prediction_horizon=str((dataset.attrs or {}).get("prediction_horizon", "declared")) if port.requires_target_identity else None,
-                partition_provenance=(port.partition_provenance if port.partition_provenance != "any" else inherited_partition)))
+                partition_provenance=(port.partition_provenance if port.partition_provenance != "any" else inherited_partition),
+                observation_start=observation_start,
+                observation_end=observation_end))
         outputs_by_node[label] = node_outputs
         output_steps.extend(step.step_id for step in expansion.steps)
         assumptions.extend(template.assumptions)
@@ -391,9 +433,12 @@ def _check_port_compatibility(expected: ScientificPortContract, actual: Scientif
         raise ScientificGraphError("INCOMPATIBLE_DATASET", f"Input {port!r} is not bound to the active dataset", node=node)
     if expected.requires_target_identity and actual.target_identity != target_column:
         raise ScientificGraphError("INCOMPATIBLE_TARGET", f"Input {port!r} has a different or unknown target", node=node)
-    if expected.requires_prediction_horizon and actual.reference.startswith("@artifact:") and (
-        not actual.prediction_horizon or not prediction_horizon
-        or actual.prediction_horizon != prediction_horizon
+    required_horizon = prediction_horizon
+    if required_horizon is None and not actual.reference.startswith("@artifact:"):
+        required_horizon = "declared"
+    if expected.requires_prediction_horizon and (
+        not actual.prediction_horizon or not required_horizon
+        or actual.prediction_horizon != required_horizon
     ):
         raise ScientificGraphError("INCOMPATIBLE_HORIZON", f"Input {port!r} has a different or unknown prediction horizon", node=node)
     if expected.row_alignment == "exact" and not actual.alignment_key:

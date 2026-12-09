@@ -6,7 +6,7 @@ import pandas as pd
 
 from quant_agent.adapters.project1_adapter import Project1Adapter
 
-PROJECT1_ROOT = Path(r"C:\ArvindCollege\SEM 7\quant project")
+PROJECT1_ROOT = Path(__file__).resolve().parents[1] / "vendor" / "project1_engine"
 adapter = Project1Adapter(project1_root=PROJECT1_ROOT)
 
 rng = np.random.default_rng(42)
